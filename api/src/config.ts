@@ -14,6 +14,14 @@ export function apiToken(): string {
   return value;
 }
 
+/** `host:port` of the WARP egress rotation control (warp/rotate.sh); empty disables rotation. */
+export function youtubeEgressControl(): string | undefined {
+  const value = process.env.YOUTUBE_EGRESS_CONTROL;
+  if (!value) return undefined;
+  if (!/^[A-Za-z0-9.-]+:\d{1,5}$/.test(value)) throw new Error('YOUTUBE_EGRESS_CONTROL must be host:port');
+  return value;
+}
+
 export const audioDirectory = () => process.env.AUDIO_DIRECTORY ?? '/srv/music-audio';
 export const importDirectory = () => process.env.IMPORT_DIRECTORY ?? '/srv/music-inbox';
 

@@ -8,6 +8,8 @@ export function registerAdmin(app: FastifyInstance, maxBytes: number, enabled: b
     ['/admin/style.css', 'style.css', 'text/css; charset=utf-8'],
     ...['controller', 'view', 'client', 'validation'].map(name =>
       [`/admin/uploads/${name}.js`, `uploads/${name}.js`, 'application/javascript; charset=utf-8']),
+    ...['api', 'youtube', 'songs'].map(name =>
+      [`/admin/catalog/${name}.js`, `catalog/${name}.js`, 'application/javascript; charset=utf-8']),
   ];
   app.get('/', async (_request, reply) => reply.redirect('/admin'));
   app.get('/admin/', async (_request, reply) => reply.redirect('/admin'));

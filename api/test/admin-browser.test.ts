@@ -36,8 +36,9 @@ test('browser loads modular admin assets and recovers after HTTP failure without
     assert.equal(await page.locator('#progress').isHidden(), true);
     await page.locator('#clear-token').click(); assert.equal(await page.locator('#token').inputValue(), '');
     assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
-    for (const asset of ['client', 'controller', 'validation', 'view']) {
-      const response = await app.inject(`/admin/uploads/${asset}.js`);
+    for (const asset of ['uploads/client', 'uploads/controller', 'uploads/validation', 'uploads/view',
+      'catalog/api', 'catalog/youtube', 'catalog/songs']) {
+      const response = await app.inject(`/admin/${asset}.js`);
       assert.equal(response.statusCode, 200); assert.match(response.headers['content-type'] as string, /javascript/);
     }
     assert.equal((await app.inject('/admin/uploads/unknown.js')).statusCode, 404);
@@ -115,5 +116,47 @@ test('browser accepts a multi-file drop and cancellation stops the queue; retry 
     await page.locator('#submit').click(); await completed(page); await ready(page);
     assert.deepEqual(received, ['first.wav', 'second.wav', 'second.wav', 'third.wav']);
     assert.equal(await page.locator('[data-state=duplicate]').count(), 1);
+  });
+});
+
+test('admin uses one token for YouTube, metadata edits and confirmed deletion', options, async () => {
+  const app = Fastify();
+  registerAdmin(app, 100000, true);
+  const id = 'fixture-song';
+  let title = '原來的歌名', deleted = false;
+  const token = 'browser-admin-test-01234567890123456789';
+  app.addHook('onRequest', async req => {
+    if (req.url.startsWith('/admin/api/')) assert.equal(req.headers.authorization, 'Bearer ' + token);
+  });
+  app.post('/admin/api/youtube', async () => ({ id: 'job' }));
+  app.get('/admin/api/youtube/job', async () => ({ state: 'duplicate', songId: id }));
+  app.get('/admin/api/songs', async () => ({ items: [{ id, title, artist: null, status: 'active' }], nextCursor: null }));
+  app.patch('/admin/api/songs/' + id, async (req, reply) => {
+    const edit = req.body as { title: string; artist: string };
+    assert.equal(edit.artist, '新演出者');
+    title = edit.title;
+    return reply.code(204).send();
+  });
+  app.delete('/admin/api/songs/' + id, async (_req, reply) => { deleted = true; return reply.code(204).send(); });
+  await browserFixture(app, async page => {
+    await page.locator('#token').fill(token);
+    await page.getByRole('button', { name: 'YouTube 匯入' }).click();
+    await page.locator('#youtube-url').fill('https://youtu.be/testVIDEO_1');
+    await page.getByRole('button', { name: '下載並匯入' }).click();
+    await page.waitForFunction(() => document.getElementById('youtube-status')?.textContent?.includes('已有'));
+    await page.getByRole('button', { name: '編輯與刪除' }).click();
+    await page.locator('#catalog-rows summary').click();
+    await page.getByLabel('歌名', { exact: true }).fill('新的歌名');
+    await page.getByLabel('歌手／演出者').fill('新演出者');
+    await page.getByRole('button', { name: '儲存修改' }).click();
+    await page.waitForFunction(() => document.getElementById('catalog-rows')?.textContent?.includes('已儲存'));
+    assert.equal(title, '新的歌名');
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.getByRole('button', { name: '刪除歌曲' }).click();
+    assert.equal(deleted, false);
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: '刪除歌曲' }).click();
+    await page.waitForFunction(() => !document.querySelector('#catalog-rows li'));
+    assert.equal(deleted, true);
   });
 });

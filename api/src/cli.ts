@@ -20,7 +20,7 @@ if (!['import', 'disable', 'enable'].includes(command ?? '')) {
       if (results.some(result => result.status === 'failed')) process.exitCode = 1;
     } else {
       if (!id) throw new Error('Missing song ID');
-      const result = await db.song.update({ where: { id }, data: { status: command === 'enable' ? 'active' : 'disabled' } });
+      const result = await db.song.update({ where: { id, status: { in: ['active', 'disabled'] } }, data: { status: command === 'enable' ? 'active' : 'disabled' } });
       console.log(JSON.stringify({ id: result.id, status: result.status }));
     }
   } catch (error) {

@@ -15,7 +15,12 @@ export async function readSongMetadata(path: string, originalPath: string, label
   if (!metadata.format.codec || !metadata.format.numberOfChannels) throw new InvalidAudioError('No recognized audio stream');
   const duration = metadata.format.duration;
   const originalName = labels.originalName ?? originalPath;
+  const { year, track } = metadata.common;
   return {
+    album: metadata.common.album?.trim().slice(0, 500) || null,
+    genre: metadata.common.genre?.join(', ').trim().slice(0, 500) || null,
+    year: year && Number.isInteger(year) && year > 0 && year <= 9999 ? year : null,
+    trackNumber: track.no && Number.isInteger(track.no) && track.no > 0 && track.no <= 9999 ? track.no : null,
     title: (labels.title?.trim() || metadata.common.title?.trim() || basename(originalName, extname(originalName))).slice(0, 500),
     artist: (labels.artist?.trim() || metadata.common.artist?.trim())?.slice(0, 500) || null,
     durationSeconds: duration && Number.isFinite(duration) && duration > 0 ? duration : null,

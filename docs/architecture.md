@@ -13,10 +13,11 @@ api/
     modules/
       songs/                       搜尋、公開 DTO、音檔可用性與路由
       playlists/                   schema、規則、transaction、錯誤及路由
-      ingestion/                   metadata 與匯入／發布流程
-      uploads/                     multipart、容量、上傳所有權及路由
+      ingestion/                   metadata、匯入／發布流程與 YouTube 來源去重
+      uploads/                     multipart、YouTube 背景下載、容量、上傳所有權及路由
+      catalog/                     管理用搜尋、歌曲資訊修改與永久刪除
       admin/                       管理頁及明確允許的靜態資源
-    storage/                       路徑、格式、來源檢查、磁碟預算及串流複製
+    storage/                       路徑、格式、來源檢查、磁碟預算、串流複製及 .import-lock
   public/
     app.js                         頁面組裝
     uploads/
@@ -24,9 +25,16 @@ api/
       client.js                    HTTP／XHR、timeout、response 與進度
       view.js                      DOM、畫面更新與 listener 綁定／移除
       validation.js                檔案格式與大小規則
+    catalog/
+      api.js                       /admin/api 的 JSON client，每次從頁面 input 讀取金鑰
+      youtube.js                   YouTube 網址提交與工作輪詢
+      songs.js                     歌曲搜尋、分頁、編輯表單與刪除確認
   prisma/                          原有 schema 及 migrations
   test/                            DB、HTTP、storage、controller 與瀏覽器測試
-  scripts/check-architecture.mjs    靜態依賴與循環檢查
+  scripts/
+    check-architecture.mjs         靜態依賴與循環檢查
+    download-youtube.py            yt-dlp 單首下載，由 uploads/youtube.ts 以子程序呼叫
+warp/                              Cloudflare 官方 WARP（proxy 模式），只作為 yt-dlp 的出口；rotate.sh 換出口 IP
 ```
 
 ## 後端邊界
@@ -57,11 +65,25 @@ revision 的 HTTP 驗證上限與 Prisma Int 一致，為 2147483647。從 21474
 
 `server.ts` 透過 `infrastructure/shutdown.ts` 管理停止：SIGTERM、SIGINT 與啟動失敗共用同一個 stop promise，避免重複關閉。Fastify 停止接收新請求並排空已接受的 HTTP 工作後，onClose 才斷開 DB；即使斷線失敗也移除訊號 listeners。測試使用實際 HTTP socket 與注入的 DB 操作確認這個順序，不替代原生 Prisma 交易測試。CLI 在 finally 斷開 DB。程序內 slot 與跨程序 filesystem lock 職責不同，不把記憶體布林值當跨程序鎖。
 
+## YouTube 匯入與曲庫管理
+
+`uploads/youtube.ts` 只解析網址與呼叫下載腳本：`youtubeId` 從 YouTube／YouTube Music 單首連結取出 11 字元影片 ID，忽略 `list` 等參數並拒絕播放清單、其他網域與非 HTTPS。`downloadYoutube` 在上傳 staging 目錄以子程序執行 `scripts/download-youtube.py`，限制時間、輸出與檔案大小，並把 yt-dlp 的錯誤轉成管理頁可讀的 `UploadError`。子程序清除 `NODE_OPTIONS`，讓 yt-dlp 的 node JS 簽章解析不受 API 128 MB heap 上限影響。
+
+`UploadService` 同時擁有 multipart 上傳與 YouTube 工作的處理 slot：兩者互斥，背景工作狀態保存在程序記憶體（最多 32 筆），`drain()` 讓關閉流程等候進行中的下載。下載完成的檔案交給同一個 `importFile`，以 `videoId` 建立 `youtube_sources` 紀錄。去重先查影片 ID（音檔完整則不下載），再以 SHA-256 判定相同音檔；歌曲刪除中或原音檔損壞且重新下載內容不同時拋出 `ImportConflictError`，對應 409。
+
+`CatalogService` 提供管理用搜尋（包含停用歌曲）、標籤修改與永久刪除；不改音檔與雜湊。刪除與匯入共用 `storage/importLock.ts` 的 `.import-lock`：先把歌曲標記為 `deleting` 隱藏，再刪檔、刪資料列，`youtube_sources` 以外鍵 cascade 一併移除；中途失敗可用同一請求重試。YouTube、catalog 與上傳路由都以 ADMIN_TOKEN 驗證，routes 只做 schema 與錯誤映射。
+
+Docker 中 yt-dlp 經 `YOUTUBE_PROXY`（預設 `socks5h://warp:1080`）連線，避免 YouTube 對機房 IP 的登入驗證；`warp` 服務以 socat 把 WARP 只綁 loopback 的 SOCKS5 埠開給 compose 網路，不對主機發布、不需 NET_ADMIN。
+
+WARP 出口 IP 被判定為機器人時，`downloadYoutube` 拋出內部的 `BotCheckError`，呼叫 `uploads/egress.ts` 的 `rotateEgress` 連到 `YOUTUBE_EGRESS_CONTROL`（預設 `warp:1081`），成功後只重試一次，失敗則保留原錯誤。控制埠由 socat 對每個連線執行 `warp/rotate.sh`：以 flock 序列化、30 秒內不重複，重新連線並確認 `warp=on` 後回 `ok`，否則回 `error`。API 不送任何資料、等對方回覆並關閉；任何連線錯誤或逾時都視為失敗，不影響原本的錯誤訊息。YouTube 工作本身由 `UploadService` 序列化，因此換 IP 不會與另一個下載重疊。
+
 ## 前端邊界
 
 controller 管歌曲佇列、逐首 metadata／狀態、目前 request、busy、啟用狀態與檔案上限，client 管網路，view 管 DOM。多首選檔／拖曳仍依序呼叫單檔 POST /v1/songs，不改 multipart 上限或後端上傳 slot。以 request generation 拒絕已完成／取消上傳的晚到進度，dispose 取消請求並忽略晚到結果、不開始下一首；一般 pagehide 清理 listeners，瀏覽器保留頁面於 bfcache 時保留可恢復狀態。
 
 選檔後由佇列持有 File，清空 picker 以允許再次選取相同檔案；成功／重複會釋放該首 File 並保留結果。格式或大小不符的檔案標記為 invalid 並略過，失敗／取消／待處理的檔案保留供重試。取消停止剩餘項目；個別上傳錯誤繼續，其餘項目遇 401、403 或 507 才停止整批。批次結束釋放 busy，再次提交僅處理未完成項目。重新選檔替換清單，狀態僅存在目前頁面。token 僅來自頁面 input，不寫 localStorage/sessionStorage，不放在 URL。檔名與伺服器回應以 textContent 顯示，靜態資源使用明確清單，保留 CSP、nosniff 與 no-store。
+
+`app.js` 組裝上傳、YouTube 與歌曲管理三個分頁，三者共用同一個金鑰 input。`catalog/api.js` 不依賴其他前端模組；catalog 模組不引用上傳模組，避免兩組狀態互相耦合。
 
 ## 驗證與維護
 
@@ -77,10 +99,10 @@ npm run test:unit
 npm test
 ```
 
-`test:unit` 不需 Prisma 原生引擎：測管理頁 controller、Chromium 操作、HTTP 契約、清單規則及實際 SQLite migration SQL。Chromium 預設 `/usr/bin/chromium`，可由 BROWSER_PATH 指定；找不到時瀏覽器案例會標記 skip。測試全程使用 fixture／暫存資料，不寫正式曲庫。
+`test:unit` 不需 Prisma 原生引擎：測管理頁 controller、Chromium 操作（含 YouTube 匯入、編輯與刪除）、HTTP 契約、清單規則、YouTube 網址解析、WARP 換 IP 控制及實際 SQLite migration SQL。Chromium 預設 `/usr/bin/chromium`，可由 BROWSER_PATH 指定；找不到時瀏覽器案例會標記 skip。測試全程使用 fixture／暫存資料，不寫正式曲庫。
 
 `npm test` 另外執行原生 Prisma／SQLite 整合測試：匯入、去重、容量、權限、兩個獨立 Client 的同版本競爭、transaction rollback 與持久化。HTTP contract 測試注入 service，只證明 HTTP 邊界，不能替代這些 DB 測試。正常 generation/build 完成後，Bot 的 `scripts/test-playlist-server.mjs` 驗證真實跨庫 HTTP 與 SQLite。
 
 本次已在可用的 Prisma 原生引擎上驗證 SQLite 交易、持久化及真實跨庫 HTTP 整合；migration 保存測試在套用 migration 後明確重新連線，再檢查既有項目與版本。部署環境仍需正常執行 db:generate 與 db:migrate，不可使用只產生型別而忽略原生引擎的 Client。API／DB 整合測試不替代正式 Nginx／Discord 的音檔傳送與長時間播放驗證。
 
-架構檢查限制 shared/storage/model 的反向依賴、管理頁 view/client 的依賴方向及静態 runtime 循環。新增功能先放到對應 module，由 app 組裝；需要新的副作用邊界或獨立狀態才抽 service，不機械式增加層級。
+架構檢查限制 shared/storage/model 的反向依賴、管理頁 view/client 與 catalog 模組的依賴方向、catalog 後端不得引用 uploads，以及静態 runtime 循環。新增功能先放到對應 module，由 app 組裝；需要新的副作用邊界或獨立狀態才抽 service，不機械式增加層級。
