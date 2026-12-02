@@ -1,6 +1,8 @@
 """Download one finite audio track in a caller-owned staging directory.
 
 Usage: download-youtube.py VIDEO_ID BYTE_LIMIT
+m4a downloads get the video thumbnail embedded as cover art (needs ffmpeg and mutagen), so the stored
+file and its SHA-256 include the cover. webm cannot carry a cover and is stored as downloaded.
 Environment: YOUTUBE_PROXY routes yt-dlp through a proxy (docker compose: the bundled WARP service).
 Exit codes: 2 = unexpected result, 3 = exceeds BYTE_LIMIT; yt-dlp errors are printed to stderr.
 """
@@ -8,6 +10,7 @@ import json
 import os
 import sys
 from yt_dlp import YoutubeDL
+from yt_dlp.postprocessor import EmbedThumbnailPP, FFmpegThumbnailsConvertorPP
 
 video_id, limit_text = sys.argv[1:]
 limit = int(limit_text)
@@ -33,7 +36,15 @@ options = {
 if os.environ.get("YOUTUBE_PROXY"):
     options["proxy"] = os.environ["YOUTUBE_PROXY"]
 with YoutubeDL(options) as downloader:
-    info = downloader.extract_info("https://www.youtube.com/watch?v=" + video_id, download=True)
+    # Select the format first: embedding a thumbnail into webm would fail the whole download.
+    info = downloader.extract_info("https://www.youtube.com/watch?v=" + video_id, download=False)
+    if not info or info.get("id") != video_id:
+        raise SystemExit(2)
+    if info.get("ext") == "m4a":
+        downloader.params["writethumbnail"] = True
+        downloader.add_post_processor(FFmpegThumbnailsConvertorPP(downloader, format="jpg"), when="before_dl")
+        downloader.add_post_processor(EmbedThumbnailPP(downloader), when="post_process")
+    info = downloader.process_ie_result(info, download=True)
     if not info or info.get("id") != video_id:
         raise SystemExit(2)
     if (info.get("filesize") or 0) > limit:

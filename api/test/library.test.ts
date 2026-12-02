@@ -29,6 +29,21 @@ function wav() {
   return buffer;
 }
 
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+/** WAV with an "id3 " chunk holding an ID3v2.3 APIC (front cover) frame. */
+function wavWithCover(picture: Buffer, sample: number) {
+  const audio = wav(); audio.writeInt16LE(sample, 44);
+  const apic = Buffer.concat([Buffer.from([0]), Buffer.from('image/jpeg\0', 'latin1'), Buffer.from([3, 0]), picture]);
+  const frame = Buffer.concat([Buffer.from('APIC'), Buffer.alloc(4), Buffer.alloc(2), apic]);
+  frame.writeUInt32BE(apic.length, 4);
+  const size = frame.length, syncsafe = Buffer.from([(size >> 21) & 0x7f, (size >> 14) & 0x7f, (size >> 7) & 0x7f, size & 0x7f]);
+  const tag = Buffer.concat([Buffer.from('ID3'), Buffer.from([3, 0, 0]), syncsafe, frame]);
+  const padded = tag.length % 2 ? Buffer.concat([tag, Buffer.alloc(1)]) : tag;
+  const chunk = Buffer.concat([Buffer.from('id3 '), Buffer.alloc(4), padded]); chunk.writeUInt32LE(tag.length, 4);
+  const file = Buffer.concat([audio, chunk]); file.writeUInt32LE(file.length - 8, 4);
+  return file;
+}
+
 before(async () => {
   root = await mkdtemp(join(tmpdir(), 'music-api-test-'));
   const audioRoot = join(root, 'audio'); const inbox = join(root, 'inbox');
@@ -252,4 +267,25 @@ test('admin catalog edits and deletes a deduplicated YouTube import with the exi
   assert.equal(await db.song.count({ where: { id: first.id } }), 0);
   await assert.rejects(readFile(join(options.audioRoot, original.fileKey)), { code: 'ENOENT' });
   assert.deepEqual(await readFile(source), audio);
+});
+
+test('cover endpoint serves artwork embedded in the stored audio with revalidation', async () => {
+  const source = join(options.inbox, 'cover.wav');
+  await writeFile(source, wavWithCover(jpeg, 3301));
+  const { id } = await importFile(options, source);
+  const song = await db.song.findUniqueOrThrow({ where: { id } });
+  const cover = await app.inject({ url: `/v1/songs/${id}/cover`, headers });
+  assert.equal(cover.statusCode, 200);
+  assert.match(cover.headers['content-type'] as string, /^image\/jpeg/);
+  assert.deepEqual(cover.rawPayload, jpeg);
+  assert.equal(cover.headers.etag, `"${song.sha256}"`);
+  assert.equal((await app.inject({ url: `/v1/songs/${id}/cover`, headers: { ...headers, 'if-none-match': `"${song.sha256}"` } })).statusCode, 304);
+  assert.equal((await app.inject({ url: `/v1/songs/${id}/cover` })).statusCode, 401);
+
+  const plain = wav(); plain.writeInt16LE(3302, 44);
+  await writeFile(join(options.inbox, 'plain.wav'), plain);
+  const withoutCover = await importFile(options, join(options.inbox, 'plain.wav'));
+  assert.equal((await app.inject({ url: `/v1/songs/${withoutCover.id}/cover`, headers })).statusCode, 404);
+  await db.song.update({ where: { id }, data: { status: 'disabled' } });
+  assert.equal((await app.inject({ url: `/v1/songs/${id}/cover`, headers })).statusCode, 404);
 });

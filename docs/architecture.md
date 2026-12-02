@@ -13,7 +13,7 @@ api/
     modules/
       songs/                       搜尋、公開 DTO、音檔可用性與路由
       playlists/                   schema、規則、transaction、錯誤及路由
-      ingestion/                   metadata、匯入／發布流程與 YouTube 來源去重
+      ingestion/                   metadata、內嵌封面讀取、匯入／發布流程與 YouTube 來源去重
       uploads/                     multipart、YouTube 背景下載、容量、上傳所有權及路由
       catalog/                     管理用搜尋、歌曲資訊修改與永久刪除
       admin/                       管理頁及明確允許的靜態資源
@@ -68,6 +68,10 @@ revision 的 HTTP 驗證上限與 Prisma Int 一致，為 2147483647。從 21474
 ## YouTube 匯入與曲庫管理
 
 `uploads/youtube.ts` 只解析網址與呼叫下載腳本：`youtubeId` 從 YouTube／YouTube Music 單首連結取出 11 字元影片 ID，忽略 `list` 等參數並拒絕播放清單、其他網域與非 HTTPS。`downloadYoutube` 在上傳 staging 目錄以子程序執行 `scripts/download-youtube.py`，限制時間、輸出與檔案大小，並把 yt-dlp 的錯誤轉成管理頁可讀的 `UploadError`。子程序清除 `NODE_OPTIONS`，讓 yt-dlp 的 node JS 簽章解析不受 API 128 MB heap 上限影響。
+
+`download-youtube.py` 先選格式再下載：m4a 才加上 yt-dlp 的縮圖轉 JPEG 與 EmbedThumbnail（需要 ffmpeg、mutagen），把影片縮圖嵌入音檔；webm 不支援內嵌，直接保存。嵌入後的檔案才交給匯入流程計算 SHA-256 與大小，因此資料庫與實際檔案一致。
+
+封面不另外保存：`SongService.cover` 以 `ingestion/cover.ts` 的 `embeddedCover` 從音檔標籤讀出 front cover（或第一張圖），以圖片位元組判定 JPEG／PNG／WebP，超過 5 MiB 或無法辨識時視為沒有封面。回應帶 `Cache-Control: private` 與以音檔 SHA-256 作為的 ETag，Bot 與網站可快取並以 304 驗證；封面由 Node 回傳，不經 X-Accel。
 
 `UploadService` 同時擁有 multipart 上傳與 YouTube 工作的處理 slot：兩者互斥，背景工作狀態保存在程序記憶體（最多 32 筆），`drain()` 讓關閉流程等候進行中的下載。下載完成的檔案交給同一個 `importFile`，以 `videoId` 建立 `youtube_sources` 紀錄。去重先查影片 ID（音檔完整則不下載），再以 SHA-256 判定相同音檔；歌曲刪除中或原音檔損壞且重新下載內容不同時拋出 `ImportConflictError`，對應 409。
 

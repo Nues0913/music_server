@@ -86,6 +86,7 @@ test('song boundary delegates audio bytes to Nginx and keeps validation and unex
     async list() { throw new Error('database unavailable'); },
     async get() { throw new SongError(404, 'Song not found'); },
     async audio() { return { fileKey: 'private.wav', mimeType: 'audio/wav' }; },
+    async cover() { return { data: Buffer.from([0xff, 0xd8, 0xff]), mimeType: 'image/jpeg', etag: '"hash"' }; },
   };
   app.register(async scope => registerSongs(scope, service, token), { prefix: '/v1' }); t.after(() => app.close());
   assert.equal((await app.inject({ url: '/v1/songs' })).statusCode, 401);
@@ -95,6 +96,12 @@ test('song boundary delegates audio bytes to Nginx and keeps validation and unex
   const audio = await app.inject({ url: `/v1/songs/${id}/audio`, headers });
   assert.equal(audio.statusCode, 200); assert.equal(audio.headers['x-accel-redirect'], '/protected-audio/private.wav');
   assert.equal(audio.body, '');
+  const cover = await app.inject({ url: `/v1/songs/${id}/cover`, headers });
+  assert.equal(cover.statusCode, 200); assert.match(cover.headers['content-type'] as string, /^image\/jpeg/);
+  assert.deepEqual(cover.rawPayload, Buffer.from([0xff, 0xd8, 0xff]));
+  assert.equal(cover.headers.etag, '"hash"'); assert.match(cover.headers['cache-control'] as string, /private/);
+  assert.equal((await app.inject({ url: `/v1/songs/${id}/cover`, headers: { ...headers, 'if-none-match': '"hash"' } })).statusCode, 304);
+  assert.equal((await app.inject({ url: `/v1/songs/${id}/cover` })).statusCode, 401);
 });
 
 test('upload boundary rejects missing admin credential and exposes busy retry without reading file bytes', async t => {
