@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { copyFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -21,28 +20,14 @@ export function youtubeId(input: string) {
 }
 
 const script = fileURLToPath(new URL('../../../scripts/download-youtube.py', import.meta.url));
-/** Copies the optional, read-only cookies.txt into staging because yt-dlp rewrites its cookie jar on exit. */
-async function stageCookies(staging: string) {
-  const file = process.env.YOUTUBE_COOKIES_FILE;
-  if (!file) return [];
-  const copy = join(staging, 'cookies.txt');
-  return copyFile(file, copy).then(() => [copy], (error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
-}
-
 export async function downloadYoutube(videoId: string, staging: string, limit: number) {
-  const cookies = await stageCookies(staging);
-  const { stdout } = await promisify(execFile)('python3', [script, videoId, String(limit), ...cookies], {
+  const { stdout } = await promisify(execFile)('python3', [script, videoId, String(limit)], {
     // NODE_OPTIONS caps the API heap at 128 MB; yt-dlp's node JS challenge solver must not inherit it.
     cwd: staging, env: { ...process.env, NODE_OPTIONS: '' }, timeout: 8 * 60_000, maxBuffer: 256 * 1024, killSignal: 'SIGKILL',
   }).catch((error: Error & { code?: number; stderr?: string; killed?: boolean }) => {
     if (error.code === 3) throw new UploadError(413, '音檔超過下載容量');
     if (error.stderr?.includes('confirm you’re not a bot') || error.stderr?.includes("confirm you're not a bot")) {
-      throw new UploadError(422, cookies.length
-        ? 'YouTube 仍要求登入驗證，cookies 可能已過期，請重新匯出 cookies.txt。'
-        : 'YouTube 要求伺服器登入驗證，請依 README 設定 YouTube cookies 後再試。');
+      throw new UploadError(422, 'YouTube 要求伺服器登入驗證，目前的出口 IP 被判定為機器人，請稍後再試。');
     }
     if (error.killed) throw new UploadError(504, '下載逾時，請稍後再試');
     throw new UploadError(422, '無法下載此影片。請確認影片公開、已結束直播，且能從伺服器播放。');

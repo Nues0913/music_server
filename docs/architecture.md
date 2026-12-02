@@ -67,7 +67,7 @@ revision 的 HTTP 驗證上限與 Prisma Int 一致，為 2147483647。從 21474
 
 ## YouTube 匯入與曲庫管理
 
-`uploads/youtube.ts` 只解析網址與呼叫下載腳本：`youtubeId` 從 YouTube／YouTube Music 單首連結取出 11 字元影片 ID，忽略 `list` 等參數並拒絕播放清單、其他網域與非 HTTPS。`downloadYoutube` 在上傳 staging 目錄以子程序執行 `scripts/download-youtube.py`，限制時間、輸出與檔案大小，並把 yt-dlp 的錯誤轉成管理頁可讀的 `UploadError`。子程序清除 `NODE_OPTIONS`，讓 yt-dlp 的 node JS 簽章解析不受 API 128 MB heap 上限影響；選用的 cookies.txt 每次複製到 staging，因為 yt-dlp 結束時會改寫 cookie 檔而原檔為唯讀掛載。
+`uploads/youtube.ts` 只解析網址與呼叫下載腳本：`youtubeId` 從 YouTube／YouTube Music 單首連結取出 11 字元影片 ID，忽略 `list` 等參數並拒絕播放清單、其他網域與非 HTTPS。`downloadYoutube` 在上傳 staging 目錄以子程序執行 `scripts/download-youtube.py`，限制時間、輸出與檔案大小，並把 yt-dlp 的錯誤轉成管理頁可讀的 `UploadError`。子程序清除 `NODE_OPTIONS`，讓 yt-dlp 的 node JS 簽章解析不受 API 128 MB heap 上限影響。
 
 `UploadService` 同時擁有 multipart 上傳與 YouTube 工作的處理 slot：兩者互斥，背景工作狀態保存在程序記憶體（最多 32 筆），`drain()` 讓關閉流程等候進行中的下載。下載完成的檔案交給同一個 `importFile`，以 `videoId` 建立 `youtube_sources` 紀錄。去重先查影片 ID（音檔完整則不下載），再以 SHA-256 判定相同音檔；歌曲刪除中或原音檔損壞且重新下載內容不同時拋出 `ImportConflictError`，對應 409。
 

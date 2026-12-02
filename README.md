@@ -20,7 +20,7 @@ bash scripts/setup.sh
 docker compose up -d --build
 ```
 
-API 設定在根目錄 `.env`，資料在 `data/container/{db,audio,inbox,youtube}`；憑證與 ACME 帳號保存在 `nginx-acme` named volume，WARP 註冊資料保存在 `warp-state` named volume，建置與 DB migration 自動執行。Compose 包含 `api`、`nginx` 與只供 YouTube 下載使用的 `warp` 三個服務。
+API 設定在根目錄 `.env`，資料在 `data/container/{db,audio,inbox}`；憑證與 ACME 帳號保存在 `nginx-acme` named volume，WARP 註冊資料保存在 `warp-state` named volume，建置與 DB migration 自動執行。Compose 包含 `api`、`nginx` 與只供 YouTube 下載使用的 `warp` 三個服務。
 
 ### Cloudflare Tunnel 上傳、Tailscale 播放
 
@@ -207,13 +207,7 @@ Docker 映像已包含 Python、yt-dlp 與 EJS；直接執行 Node.js 的環境�
 
 **WARP 出口**：伺服器位於雲端機房時，YouTube 會把機房 IP 判定為機器人並要求登入。Compose 內的 `warp` 服務以 Cloudflare 官方 `cloudflare-warp` 套件（`warp/Dockerfile`）在 proxy 模式執行，只有 yt-dlp 經由 `socks5h://warp:1080` 連線，API、串流與網頁不受影響。WARP 不需 NET_ADMIN、不對主機開放埠，健康檢查確認 `warp=on`。若主機 IP 不會被要求登入、想直接連線，在根目錄 `.env` 設定 `YOUTUBE_PROXY=`（空值）。YouTube 未來可能封鎖 WARP 出口；把 WARP 當伺服器出口在 Cloudflare 條款上屬灰色地帶。
 
-**cookies 備案**：若仍出現「YouTube 要求伺服器登入驗證」，可提供已登入帳號的 cookies。帳號可能被 YouTube 限制，且 cookies 外洩等同帳號被盜，請使用專用小帳號：
-
-1. 開啟瀏覽器無痕視窗並登入 YouTube，在同一分頁前往 `https://www.youtube.com/robots.txt`。
-2. 用 cookies.txt 匯出擴充功能（Netscape 格式）匯出 `youtube.com` 的 cookies，接著**關閉無痕視窗**，避免 cookies 被瀏覽器輪替而失效。
-3. 存成 `$MUSIC_DATA_ROOT/youtube/cookies.txt`（預設 `data/container/youtube/cookies.txt`），權限建議 `chmod 600`。容器以唯讀方式掛載，每次下載會複製一份到暫存目錄使用，不需重啟容器；更新時直接覆蓋檔案即可。
-
-`data/` 已列入 `.gitignore`，cookies 不會被提交。cookies 過期時管理頁會提示重新匯出。下載 YouTube 內容須自行遵守 YouTube 服務條款，僅供個人使用。
+若經由 WARP 仍出現「YouTube 要求伺服器登入驗證」，代表 YouTube 已封鎖目前的出口 IP，需要改用其他出口（調整 `YOUTUBE_PROXY`）。下載 YouTube 內容須自行遵守 YouTube 服務條款，僅供個人使用。
 
 ### 編輯與刪除
 
@@ -376,7 +370,7 @@ Docker 部署修改根目錄 `.env`；Linux 本機 API 修改 `api/.env`。`scri
 | `HTTP_PORT` | `14080` | 完整 API 在主機上的 HTTP 埠 |
 | `UPLOAD_PORT` | `14081` | 上傳入口在主機上的埠，綁定於 `127.0.0.1`，供同一台主機的 `cloudflared` 使用 |
 | `MUSIC_API_IMAGE` | `remote-music-api:local` | API 映像檔名稱；部署指令會在主機建置此映像檔 |
-| `MUSIC_DATA_ROOT` | `./data/container` | Docker 掛載的主機資料根目錄，底下包含 db／audio／inbox／youtube（選用的 cookies.txt）；更改路徑不會自動搬移既有資料 |
+| `MUSIC_DATA_ROOT` | `./data/container` | Docker 掛載的主機資料根目錄，底下包含 db／audio／inbox；更改路徑不會自動搬移既有資料 |
 | `YOUTUBE_PROXY` | `socks5h://warp:1080` | yt-dlp 使用的 proxy；預設走 compose 內的 WARP，設成空值則直接連線 |
 | `API_UPSTREAM` | `api:3000` | Nginx 轉發的 API 位址；完整 Docker 部署保留預設，本機 API 搭配 Docker Nginx 使用 `host.docker.internal:3000` |
 

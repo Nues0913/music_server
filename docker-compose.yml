@@ -19,7 +19,6 @@ services:
       DATABASE_URL: file:/srv/music-db/songs.db?connection_limit=1&socket_timeout=5
       AUDIO_DIRECTORY: /srv/music-audio
       IMPORT_DIRECTORY: /srv/music-inbox
-      YOUTUBE_COOKIES_FILE: /srv/music-youtube/cookies.txt
       YOUTUBE_PROXY: ${YOUTUBE_PROXY-socks5h://warp:1080}
       API_TOKEN: ${API_TOKEN:?Create .env with API_TOKEN first}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
@@ -31,7 +30,6 @@ services:
       - ${MUSIC_DATA_ROOT:-./data/container}/db:/srv/music-db
       - ${MUSIC_DATA_ROOT:-./data/container}/audio:/srv/music-audio
       - ${MUSIC_DATA_ROOT:-./data/container}/inbox:/srv/music-inbox:ro
-      - ${MUSIC_DATA_ROOT:-./data/container}/youtube:/srv/music-youtube:ro
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
