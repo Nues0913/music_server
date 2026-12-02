@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises';
 import type { PrismaClient } from '@prisma/client';
 import { resolveAudio } from '../../storage/audioFiles.js';
+import { embeddedCover } from '../ingestion/cover.js';
 
 const publicFields = { id: true, title: true, artist: true, album: true, genre: true, year: true, trackNumber: true, durationSeconds: true,
   mimeType: true, byteSize: true, sha256: true, updatedAt: true } as const;
@@ -33,5 +34,14 @@ export class SongService {
       if ((await stat(path)).size !== song.byteSize) throw new Error('Size changed');
     } catch { throw new SongError(404, 'Audio unavailable'); }
     return { fileKey: song.fileKey, mimeType: song.mimeType };
+  }
+  /** Artwork embedded in the audio file; the audio SHA-256 doubles as the cover's ETag. */
+  async cover(id: string) {
+    const song = await this.db.song.findFirst({ where: { id, status: 'active' } });
+    if (!song) throw new SongError(404, 'Song not found');
+    const path = await resolveAudio(this.audioRoot, song.fileKey).catch(() => { throw new SongError(404, 'Audio unavailable'); });
+    const cover = await embeddedCover(path);
+    if (!cover) throw new SongError(404, 'Cover not found');
+    return { ...cover, etag: `"${song.sha256}"` };
   }
 }

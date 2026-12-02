@@ -201,13 +201,17 @@ API_UPSTREAM=host.docker.internal:3000 MUSIC_DATA_ROOT=./data \
 
 在管理頁切到「YouTube 匯入」，貼上單首歌曲的網址。支援 `youtube.com/watch`、`youtu.be`、`m.youtube.com`、`music.youtube.com/watch`、Shorts、live 與 embed 連結；網址中的 `list`、`si`、`t` 等參數會被忽略，只匯入目前那首。播放清單、專輯與頻道網址不支援。
 
-伺服器在背景用 yt-dlp 下載音軌（m4a 或 webm，不轉檔）並**存檔到曲庫**，不是即時串流；管理頁每 1.5 秒查詢一次工作狀態。去重分兩層：同一支影片 ID 已在曲庫且音檔完整時，不會再下載；不同影片若下載到相同音檔，以 SHA-256 判定為重複。直播、首播與尚未結束的影片會被拒絕。下載與音檔上傳共用同一個處理 slot、容量與大小限制；工作結果只保留在程序記憶體，API 重啟後需重新提交。
+伺服器在背景用 yt-dlp 下載音軌（m4a 或 webm，不轉檔）並**存檔到曲庫**，不是即時串流。m4a 會把影片縮圖嵌入成封面，因此存檔與 SHA-256 都包含封面，資料庫記錄的是嵌入後的雜湊與大小；webm 無法內嵌封面，維持原樣。管理頁每 1.5 秒查詢一次工作狀態。去重分兩層：同一支影片 ID 已在曲庫且音檔完整時，不會再下載；不同影片若下載到相同音檔，以 SHA-256 判定為重複。直播、首播與尚未結束的影片會被拒絕。下載與音檔上傳共用同一個處理 slot、容量與大小限制；工作結果只保留在程序記憶體，API 重啟後需重新提交。
 
-Docker 映像已包含 Python、yt-dlp 與 EJS；直接執行 Node.js 的環境需要在 python3 安裝相容的 yt-dlp 與 yt-dlp-ejs。yt-dlp 用 node 解 YouTube 的 JS 簽章，約需 200 MB 記憶體，因此 API 容器上限為 640 MiB，且不讓子程序繼承 API 的 `NODE_OPTIONS` heap 上限。
+Docker 映像已包含 Python、yt-dlp、EJS、ffmpeg 與 mutagen；直接執行 Node.js 的環境需要在 python3 安裝相容的 yt-dlp、yt-dlp-ejs、mutagen，並安裝 ffmpeg。yt-dlp 用 node 解 YouTube 的 JS 簽章，約需 200 MB 記憶體，因此 API 容器上限為 640 MiB，且不讓子程序繼承 API 的 `NODE_OPTIONS` heap 上限。
 
 **WARP 出口**：伺服器位於雲端機房時，YouTube 會把機房 IP 判定為機器人並要求登入。Compose 內的 `warp` 服務以 Cloudflare 官方 `cloudflare-warp` 套件（`warp/Dockerfile`）在 proxy 模式執行，只有 yt-dlp 經由 `socks5h://warp:1080` 連線，API、串流與網頁不受影響。WARP 不需 NET_ADMIN、不對主機開放埠，健康檢查確認 `warp=on`。WARP 的出口 IP 也可能被 YouTube 判定為機器人；此時 API 會透過 `warp:1081`（`YOUTUBE_EGRESS_CONTROL`）要求 WARP 重新連線換一個出口 IP，再自動重試一次，約多花 1–2 秒，使用者不需操作。同一時間只會有一次換 IP，且 30 秒內不重複更換。若主機 IP 不會被要求登入、想直接連線，在根目錄 `.env` 設定 `YOUTUBE_PROXY=` 與 `YOUTUBE_EGRESS_CONTROL=`（皆為空值）。YouTube 未來可能封鎖 WARP 出口；把 WARP 當伺服器出口在 Cloudflare 條款上屬灰色地帶。
 
 若換過出口 IP 後仍出現「YouTube 要求伺服器登入驗證」，可稍後再試；若持續發生，代表 YouTube 已大範圍封鎖 WARP，需要改用其他出口（調整 `YOUTUBE_PROXY`）。下載 YouTube 內容須自行遵守 YouTube 服務條款，僅供個人使用。
+
+### 封面
+
+封面不另外存檔，`GET /v1/songs/:id/cover` 每次從音檔標籤讀出內嵌圖片（優先使用 front cover），使用 API_TOKEN。上傳或 CLI 匯入的音檔若已內嵌封面就能直接使用；新的 YouTube 匯入（m4a）會自動內嵌影片縮圖。此功能上線前匯入的 YouTube 歌曲沒有封面，因影片 ID 去重不會重新下載。
 
 ### 編輯與刪除
 
@@ -249,6 +253,7 @@ docker compose exec api node dist/cli.js enable <song-id>
 | GET /v1/songs/:id | 標題、演出者、專輯、曲風、年份、曲序、時長、MIME、大小、SHA-256、更新時間 |
 | GET /v1/songs/:id/audio | 驗證曲目與檔案後，由 Nginx 傳送音檔 |
 | HEAD /v1/songs/:id/audio | 取得完整 Content-Length，仍須授權 |
+| GET /v1/songs/:id/cover | 回傳音檔內嵌的封面（JPEG／PNG／WebP），沒有封面時 404；`ETag` 為音檔 SHA-256，可用 `If-None-Match` 取得 304 |
 | POST /admin/api/youtube | `{url}`，開始背景匯入，回 202 `{id}`；使用 ADMIN_TOKEN |
 | GET /admin/api/youtube/:id | 工作狀態 `{state, songId?, message?}`，state 為 downloading／imported／duplicate／failed |
 | GET /admin/api/songs?query=&cursor= | 管理用搜尋，包含停用歌曲與 status，每頁 25 筆 |
