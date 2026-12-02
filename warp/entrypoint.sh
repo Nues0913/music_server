@@ -19,8 +19,12 @@ warp-cli --accept-tos connect
 
 socat TCP-LISTEN:1080,fork,reuseaddr TCP:127.0.0.1:40000 &
 fwd=$!
+# Egress rotation control for the API (see rotate.sh); compose-internal like :1080.
+# -t: keep the rotation running after the client half-closes (socat's default is 0.5 s).
+socat -t 60 TCP-LISTEN:1081,fork,reuseaddr SYSTEM:/rotate.sh &
+ctl=$!
 
-trap 'kill "$fwd" "$svc" 2>/dev/null' TERM INT
-# Exit (and let Docker restart us) if either process dies.
-while kill -0 "$svc" 2>/dev/null && kill -0 "$fwd" 2>/dev/null; do sleep 5; done
+trap 'kill "$ctl" "$fwd" "$svc" 2>/dev/null' TERM INT
+# Exit (and let Docker restart us) if any process dies.
+while kill -0 "$svc" 2>/dev/null && kill -0 "$fwd" 2>/dev/null && kill -0 "$ctl" 2>/dev/null; do sleep 5; done
 exit 1

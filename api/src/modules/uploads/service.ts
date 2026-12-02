@@ -7,10 +7,12 @@ import { uploadDiskBudget, type CapacityLimits } from '../../storage/capacity.js
 import { importFile, findYoutubeRecording } from '../ingestion/importer.js';
 import { receiveMultipart } from './multipart.js';
 import { downloadYoutube } from './youtube.js';
+import { rotateEgress } from './egress.js';
 import type { ImportLabels } from '../ingestion/metadata.js';
 import { UploadError, uploadFailure } from './errors.js';
 
-export type UploadOptions = CapacityLimits & { adminToken: string; };
+export type UploadOptions = CapacityLimits & { adminToken: string; youtubeEgressControl?: string; };
+type IngestOptions = Omit<UploadOptions, 'adminToken'>;
 export interface YoutubeJob { state: 'downloading' | 'imported' | 'duplicate' | 'failed'; message?: string; songId?: string; }
 const maxJobs = 32;
 
@@ -22,7 +24,7 @@ export class UploadService {
   private uploading = false;
   private readonly jobs = new Map<string, YoutubeJob>();
   private running?: Promise<void>;
-  constructor(private readonly db: PrismaClient, private readonly audioRoot: string, private readonly limits: CapacityLimits) {}
+  constructor(private readonly db: PrismaClient, private readonly audioRoot: string, private readonly limits: IngestOptions) {}
   async upload(parts: AsyncIterable<Multipart>) {
     if (this.running) throw new UploadError(409, '已有匯入正在處理', '5');
     return this.ingest((staging, budget) => receiveMultipart(parts, staging, this.limits.maxBytes, budget));
@@ -47,8 +49,10 @@ export class UploadService {
     // Skip the download entirely when this video is already in the library with intact audio.
     const known = await findYoutubeRecording(this.db, this.audioRoot, videoId);
     if (known?.valid) return { status: 'duplicate', id: known.song.id };
+    const control = this.limits.youtubeEgressControl;
+    const rotate = control ? () => rotateEgress(control) : undefined;
     const result = await this.ingest((staging, budget) =>
-      downloadYoutube(videoId, staging, Math.min(budget, this.limits.maxBytes)), videoId);
+      downloadYoutube(videoId, staging, Math.min(budget, this.limits.maxBytes), rotate), videoId);
     return result.body;
   }
 

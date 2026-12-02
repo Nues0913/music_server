@@ -34,7 +34,7 @@ api/
   scripts/
     check-architecture.mjs         靜態依賴與循環檢查
     download-youtube.py            yt-dlp 單首下載，由 uploads/youtube.ts 以子程序呼叫
-warp/                              Cloudflare 官方 WARP（proxy 模式），只作為 yt-dlp 的出口
+warp/                              Cloudflare 官方 WARP（proxy 模式），只作為 yt-dlp 的出口；rotate.sh 換出口 IP
 ```
 
 ## 後端邊界
@@ -75,6 +75,8 @@ revision 的 HTTP 驗證上限與 Prisma Int 一致，為 2147483647。從 21474
 
 Docker 中 yt-dlp 經 `YOUTUBE_PROXY`（預設 `socks5h://warp:1080`）連線，避免 YouTube 對機房 IP 的登入驗證；`warp` 服務以 socat 把 WARP 只綁 loopback 的 SOCKS5 埠開給 compose 網路，不對主機發布、不需 NET_ADMIN。
 
+WARP 出口 IP 被判定為機器人時，`downloadYoutube` 拋出內部的 `BotCheckError`，呼叫 `uploads/egress.ts` 的 `rotateEgress` 連到 `YOUTUBE_EGRESS_CONTROL`（預設 `warp:1081`），成功後只重試一次，失敗則保留原錯誤。控制埠由 socat 對每個連線執行 `warp/rotate.sh`：以 flock 序列化、30 秒內不重複，重新連線並確認 `warp=on` 後回 `ok`，否則回 `error`。API 不送任何資料、等對方回覆並關閉；任何連線錯誤或逾時都視為失敗，不影響原本的錯誤訊息。YouTube 工作本身由 `UploadService` 序列化，因此換 IP 不會與另一個下載重疊。
+
 ## 前端邊界
 
 controller 管歌曲佇列、逐首 metadata／狀態、目前 request、busy、啟用狀態與檔案上限，client 管網路，view 管 DOM。多首選檔／拖曳仍依序呼叫單檔 POST /v1/songs，不改 multipart 上限或後端上傳 slot。以 request generation 拒絕已完成／取消上傳的晚到進度，dispose 取消請求並忽略晚到結果、不開始下一首；一般 pagehide 清理 listeners，瀏覽器保留頁面於 bfcache 時保留可恢復狀態。
@@ -97,7 +99,7 @@ npm run test:unit
 npm test
 ```
 
-`test:unit` 不需 Prisma 原生引擎：測管理頁 controller、Chromium 操作（含 YouTube 匯入、編輯與刪除）、HTTP 契約、清單規則、YouTube 網址解析及實際 SQLite migration SQL。Chromium 預設 `/usr/bin/chromium`，可由 BROWSER_PATH 指定；找不到時瀏覽器案例會標記 skip。測試全程使用 fixture／暫存資料，不寫正式曲庫。
+`test:unit` 不需 Prisma 原生引擎：測管理頁 controller、Chromium 操作（含 YouTube 匯入、編輯與刪除）、HTTP 契約、清單規則、YouTube 網址解析、WARP 換 IP 控制及實際 SQLite migration SQL。Chromium 預設 `/usr/bin/chromium`，可由 BROWSER_PATH 指定；找不到時瀏覽器案例會標記 skip。測試全程使用 fixture／暫存資料，不寫正式曲庫。
 
 `npm test` 另外執行原生 Prisma／SQLite 整合測試：匯入、去重、容量、權限、兩個獨立 Client 的同版本競爭、transaction rollback 與持久化。HTTP contract 測試注入 service，只證明 HTTP 邊界，不能替代這些 DB 測試。正常 generation/build 完成後，Bot 的 `scripts/test-playlist-server.mjs` 驗證真實跨庫 HTTP 與 SQLite。
 

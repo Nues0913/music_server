@@ -205,9 +205,9 @@ API_UPSTREAM=host.docker.internal:3000 MUSIC_DATA_ROOT=./data \
 
 Docker 映像已包含 Python、yt-dlp 與 EJS；直接執行 Node.js 的環境需要在 python3 安裝相容的 yt-dlp 與 yt-dlp-ejs。yt-dlp 用 node 解 YouTube 的 JS 簽章，約需 200 MB 記憶體，因此 API 容器上限為 640 MiB，且不讓子程序繼承 API 的 `NODE_OPTIONS` heap 上限。
 
-**WARP 出口**：伺服器位於雲端機房時，YouTube 會把機房 IP 判定為機器人並要求登入。Compose 內的 `warp` 服務以 Cloudflare 官方 `cloudflare-warp` 套件（`warp/Dockerfile`）在 proxy 模式執行，只有 yt-dlp 經由 `socks5h://warp:1080` 連線，API、串流與網頁不受影響。WARP 不需 NET_ADMIN、不對主機開放埠，健康檢查確認 `warp=on`。若主機 IP 不會被要求登入、想直接連線，在根目錄 `.env` 設定 `YOUTUBE_PROXY=`（空值）。YouTube 未來可能封鎖 WARP 出口；把 WARP 當伺服器出口在 Cloudflare 條款上屬灰色地帶。
+**WARP 出口**：伺服器位於雲端機房時，YouTube 會把機房 IP 判定為機器人並要求登入。Compose 內的 `warp` 服務以 Cloudflare 官方 `cloudflare-warp` 套件（`warp/Dockerfile`）在 proxy 模式執行，只有 yt-dlp 經由 `socks5h://warp:1080` 連線，API、串流與網頁不受影響。WARP 不需 NET_ADMIN、不對主機開放埠，健康檢查確認 `warp=on`。WARP 的出口 IP 也可能被 YouTube 判定為機器人；此時 API 會透過 `warp:1081`（`YOUTUBE_EGRESS_CONTROL`）要求 WARP 重新連線換一個出口 IP，再自動重試一次，約多花 1–2 秒，使用者不需操作。同一時間只會有一次換 IP，且 30 秒內不重複更換。若主機 IP 不會被要求登入、想直接連線，在根目錄 `.env` 設定 `YOUTUBE_PROXY=` 與 `YOUTUBE_EGRESS_CONTROL=`（皆為空值）。YouTube 未來可能封鎖 WARP 出口；把 WARP 當伺服器出口在 Cloudflare 條款上屬灰色地帶。
 
-若經由 WARP 仍出現「YouTube 要求伺服器登入驗證」，代表 YouTube 已封鎖目前的出口 IP，需要改用其他出口（調整 `YOUTUBE_PROXY`）。下載 YouTube 內容須自行遵守 YouTube 服務條款，僅供個人使用。
+若換過出口 IP 後仍出現「YouTube 要求伺服器登入驗證」，可稍後再試；若持續發生，代表 YouTube 已大範圍封鎖 WARP，需要改用其他出口（調整 `YOUTUBE_PROXY`）。下載 YouTube 內容須自行遵守 YouTube 服務條款，僅供個人使用。
 
 ### 編輯與刪除
 
@@ -372,6 +372,7 @@ Docker 部署修改根目錄 `.env`；Linux 本機 API 修改 `api/.env`。`scri
 | `MUSIC_API_IMAGE` | `remote-music-api:local` | API 映像檔名稱；部署指令會在主機建置此映像檔 |
 | `MUSIC_DATA_ROOT` | `./data/container` | Docker 掛載的主機資料根目錄，底下包含 db／audio／inbox；更改路徑不會自動搬移既有資料 |
 | `YOUTUBE_PROXY` | `socks5h://warp:1080` | yt-dlp 使用的 proxy；預設走 compose 內的 WARP，設成空值則直接連線 |
+| `YOUTUBE_EGRESS_CONTROL` | `warp:1081` | 被 YouTube 判定為機器人時，要求 WARP 換出口 IP 並重試一次；設成空值則停用 |
 | `API_UPSTREAM` | `api:3000` | Nginx 轉發的 API 位址；完整 Docker 部署保留預設，本機 API 搭配 Docker Nginx 使用 `host.docker.internal:3000` |
 
 Docker 容器內的 Nginx 會監聽容器介面。直接在主機執行 Nginx 時，請修改 conf 裡的 `listen`，例如 `listen 10.0.0.86:80;`。

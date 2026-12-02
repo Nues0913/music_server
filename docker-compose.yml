@@ -20,6 +20,7 @@ services:
       AUDIO_DIRECTORY: /srv/music-audio
       IMPORT_DIRECTORY: /srv/music-inbox
       YOUTUBE_PROXY: ${YOUTUBE_PROXY-socks5h://warp:1080}
+      YOUTUBE_EGRESS_CONTROL: ${YOUTUBE_EGRESS_CONTROL-warp:1081}
       API_TOKEN: ${API_TOKEN:?Create .env with API_TOKEN first}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       LOG_LEVEL: info

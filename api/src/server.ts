@@ -1,5 +1,5 @@
 import { buildApp } from './app.js';
-import { apiToken, adminToken, audioDirectory, positiveInteger } from './config.js';
+import { apiToken, adminToken, audioDirectory, positiveInteger, youtubeEgressControl } from './config.js';
 import { connectDatabase } from './infrastructure/database.js';
 import { registerShutdown } from './infrastructure/shutdown.js';
 
@@ -12,6 +12,7 @@ const app = buildApp({ db, token, audioRoot: audioDirectory(), logging: true,
     maxBytes: Math.min(positiveInteger('MAX_AUDIO_BYTES', 256 * 1024 * 1024), 256 * 1024 * 1024),
     minFreeBytes: positiveInteger('MIN_FREE_BYTES', 512 * 1024 * 1024),
     quotaBytes: positiveInteger('LIBRARY_QUOTA_BYTES', 10 * 1024 * 1024 * 1024),
+    youtubeEgressControl: youtubeEgressControl(),
   } : undefined,
 });
 const stop = registerShutdown(app, db);
