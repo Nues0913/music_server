@@ -1,13 +1,13 @@
 # 遠端音樂曲庫
 
-Fastify + Prisma + SQLite 音樂 API，Nginx 負責串流。支援搜尋、播放、上傳、匯入與停用。
+Fastify + Prisma + SQLite 音樂 API，Nginx 負責串流。支援搜尋、播放、上傳、YouTube／YouTube Music 匯入、歌曲資訊編輯、刪除與停用。
 
 設定根目錄 `.env` 的 `SERVER_NAME`：
 
 | SERVER_NAME | 入口 |
 | --- | --- |
-| 留空 | `http://localhost/admin` |
-| `music.example.com` | `http://music.example.com/admin` 與 `https://music.example.com/admin` |
+| 留空 | 預設 `http://127.0.0.1:14080/admin` |
+| `music.example.com` | 啟用 Nginx 網域設定。若要直接對外提供 HTTP／HTTPS，需另外發布相應的主機埠。 |
 
 有網域時，Nginx 原生 ACME 自動申請、載入與續期 Let's Encrypt 憑證，HTTP／HTTPS 都提供服務。
 
@@ -20,7 +20,17 @@ bash scripts/setup.sh
 docker compose up -d --build
 ```
 
-API 設定在根目錄 `.env`，資料在 `data/container/{db,audio,inbox}`；憑證與 ACME 帳號保存在 `nginx-acme` named volume，建置與 DB migration 自動執行。
+API 設定在根目錄 `.env`，資料在 `data/container/{db,audio,inbox,youtube}`；憑證與 ACME 帳號保存在 `nginx-acme` named volume，WARP 註冊資料保存在 `warp-state` named volume，建置與 DB migration 自動執行。Compose 包含 `api`、`nginx` 與只供 YouTube 下載使用的 `warp` 三個服務。
+
+### Cloudflare Tunnel 上傳、Tailscale 播放
+
+在根目錄 `.env` 將 `HTTP_BIND` 設成後端的 Tailscale IPv4，保留 `HTTP_PORT=14080`、`UPLOAD_PORT=14081`，並將 `SERVER_NAME` 留空。沿用原有的 `API_TOKEN`、`ADMIN_TOKEN` 和資料目錄。
+
+在音樂主機安裝並執行 `cloudflared`。在 Cloudflare 將公開網域（例如 `music.example.com`）的 Published application 指向 `http://127.0.0.1:14081`。這個入口提供 `/admin`、頁面資源、檔案上傳，以及需要 ADMIN_TOKEN 的 YouTube 匯入與曲庫編輯／刪除 API（`/admin/api/`）。若網域已有指向舊主機的 DNS 記錄，等本機入口驗證通過再切換到 Tunnel。
+
+在 Bot 的 `.env` 將 `REMOTE_MUSIC_API_URL` 設為 `http://<後端的 Tailscale IPv4>:14080/`，`REMOTE_MUSIC_API_TOKEN` 使用後端的 `API_TOKEN`。確認 tailnet 規則允許 Bot 連 TCP `14080`。
+
+啟動後，在後端主機驗證 `curl -fsS http://127.0.0.1:14081/admin/config`，並確認公開網域的 `GET /v1/songs` 回 `404`。在 Bot 主機驗證 `http://<後端的 Tailscale IPv4>:14080/health`，再試播歌曲。公開上傳的請求仍受 Cloudflare 方案的大小限制，可依方案調低 `MAX_AUDIO_BYTES`。
 
 
 程式碼更新與重新建置啟動
@@ -29,22 +39,11 @@ git pull --ff-only
 docker compose up -d --build
 ```
 
-**修改主機出口埠**
+需要直接檢視或修正資料庫時，執行 `bash scripts/prisma-studio.sh`，在主機的 `http://127.0.0.1:5555` 開啟 Prisma Studio（只綁定本機，遠端請用 SSH tunnel）。直接修改資料不會經過 API 的去重與檔案檢查，刪除歌曲請改用管理頁。
 
-如需修改主機出口埠，修改 `docker-compose.yml` 中 `services.nginx.ports`，將主機的 HTTPS 埠從 443 改成 8443：
+**修改主機發布埠**
 
-```yaml
-    ports:
-      - '${NGINX_BIND:-0.0.0.0}:80:80'
-      - '${NGINX_BIND:-0.0.0.0}:8443:443'
-```
-
-Dockerfile 或 Nginx conf。套用後，使用 `https://music.example.com:8443/admin` 存取
-```bash
-docker compose up -d
-```
-
-若 HTTP 也要改成 8080，將第一行改為 `'${NGINX_BIND:-0.0.0.0}:8080:80'`，使用 `http://music.example.com:8080/admin`。
+用根目錄 `.env` 的 `HTTP_BIND` 和 `HTTP_PORT` 調整完整 API 的入口。若要由容器直接提供 HTTPS，請在 `docker-compose.yml` 的 `services.nginx.ports` 加入 HTTPS 映射，例如 `'10.0.0.10:8443:443'`，再執行 `docker compose up -d`。此時使用 `https://music.example.com:8443/admin` 存取。
 
 ACME HTTP-01 的申請與續期仍要求**外部 80 埠**能抵達容器的 80。若主機 HTTP 改為 8080，可設定路由器 `外部 80 → 主機 8080 → 容器 80`；只有外部 8080 可連入無法完成此驗證。
 
@@ -198,7 +197,33 @@ API_UPSTREAM=host.docker.internal:3000 MUSIC_DATA_ROOT=./data \
 
 個別檔案失敗時繼續處理其餘歌曲；429 限流會等待 1–3 秒後重試同一首，最多額外重試兩次，等待期間可立即取消。持續限流、金鑰無效或磁碟空間不足會停止整批；網路中斷等結果不明的寫入不會自動重送。取消批次會中止目前傳送並保留尚未完成的歌曲；再次按「上傳歌曲」只重試失敗或未完成項目，已成功／重複的歌曲不會再傳送。取消時若伺服器已完成入庫，重試會由後端去重。重新選檔會替換目前清單；未完成的檔案僅保留在目前頁面，重新整理後須重新選取。
 
-也可透過 CLI 批次匯入：將音檔放進目前模式的 inbox，再執行：
+### YouTube／YouTube Music 匯入
+
+在管理頁切到「YouTube 匯入」，貼上單首歌曲的網址。支援 `youtube.com/watch`、`youtu.be`、`m.youtube.com`、`music.youtube.com/watch`、Shorts、live 與 embed 連結；網址中的 `list`、`si`、`t` 等參數會被忽略，只匯入目前那首。播放清單、專輯與頻道網址不支援。
+
+伺服器在背景用 yt-dlp 下載音軌（m4a 或 webm，不轉檔）並**存檔到曲庫**，不是即時串流；管理頁每 1.5 秒查詢一次工作狀態。去重分兩層：同一支影片 ID 已在曲庫且音檔完整時，不會再下載；不同影片若下載到相同音檔，以 SHA-256 判定為重複。直播、首播與尚未結束的影片會被拒絕。下載與音檔上傳共用同一個處理 slot、容量與大小限制；工作結果只保留在程序記憶體，API 重啟後需重新提交。
+
+Docker 映像已包含 Python、yt-dlp 與 EJS；直接執行 Node.js 的環境需要在 python3 安裝相容的 yt-dlp 與 yt-dlp-ejs。yt-dlp 用 node 解 YouTube 的 JS 簽章，約需 200 MB 記憶體，因此 API 容器上限為 640 MiB，且不讓子程序繼承 API 的 `NODE_OPTIONS` heap 上限。
+
+**WARP 出口**：伺服器位於雲端機房時，YouTube 會把機房 IP 判定為機器人並要求登入。Compose 內的 `warp` 服務以 Cloudflare 官方 `cloudflare-warp` 套件（`warp/Dockerfile`）在 proxy 模式執行，只有 yt-dlp 經由 `socks5h://warp:1080` 連線，API、串流與網頁不受影響。WARP 不需 NET_ADMIN、不對主機開放埠，健康檢查確認 `warp=on`。若主機 IP 不會被要求登入、想直接連線，在根目錄 `.env` 設定 `YOUTUBE_PROXY=`（空值）。YouTube 未來可能封鎖 WARP 出口；把 WARP 當伺服器出口在 Cloudflare 條款上屬灰色地帶。
+
+**cookies 備案**：若仍出現「YouTube 要求伺服器登入驗證」，可提供已登入帳號的 cookies。帳號可能被 YouTube 限制，且 cookies 外洩等同帳號被盜，請使用專用小帳號：
+
+1. 開啟瀏覽器無痕視窗並登入 YouTube，在同一分頁前往 `https://www.youtube.com/robots.txt`。
+2. 用 cookies.txt 匯出擴充功能（Netscape 格式）匯出 `youtube.com` 的 cookies，接著**關閉無痕視窗**，避免 cookies 被瀏覽器輪替而失效。
+3. 存成 `$MUSIC_DATA_ROOT/youtube/cookies.txt`（預設 `data/container/youtube/cookies.txt`），權限建議 `chmod 600`。容器以唯讀方式掛載，每次下載會複製一份到暫存目錄使用，不需重啟容器；更新時直接覆蓋檔案即可。
+
+`data/` 已列入 `.gitignore`，cookies 不會被提交。cookies 過期時管理頁會提示重新匯出。下載 YouTube 內容須自行遵守 YouTube 服務條款，僅供個人使用。
+
+### 編輯與刪除
+
+「編輯與刪除」可搜尋歌名及演出者（包含停用中的歌曲），修改歌名、歌手／演出者、專輯、曲風、發行年份與曲序。修改存入 SQLite，既有音檔與 SHA-256 不變；新匯入的音檔會自動讀取內嵌的專輯、曲風、年份與曲序標籤。永久刪除前會再次確認，刪除資料列、YouTube 來源紀錄及曲庫音檔，既有播放清單中的參照與快照保留。刪除先把歌曲標記為刪除中並隱藏；若磁碟操作失敗，可再次刪除同一首。刪除與匯入共用 `.import-lock`，同時進行時回 409。
+
+YouTube 匯入、編輯與刪除都使用與上傳相同的 ADMIN_TOKEN，頁面上只需輸入一次。
+
+### CLI 匯入與停用
+
+將音檔放進目前模式的 inbox，再執行：
 
 ```bash
 # Linux 本機：在 api/ 執行
@@ -216,20 +241,25 @@ docker compose exec api node dist/cli.js enable <song-id>
 
 上傳也以串流寫入暫存，不將整首音檔放進 RAM。每個 API 程序同時只允許一筆上傳／匯入；磁碟應預留最多兩倍單檔大小及 MIN_FREE_BYTES。格式與 metadata 檢查不包含整首解碼驗證。
 
-停用拒絕新播放請求，保留音檔且不打斷既有串流。尚無實體刪除 CLI。匯入使用 `.import-lock`；異常退出時，確認沒有匯入工作後再清理殘留鎖及 `.part`。
+停用拒絕新播放請求，保留音檔且不打斷既有串流。管理頁可永久刪除歌曲與音檔。匯入使用 `.import-lock`；異常退出時，確認沒有匯入工作後再清理殘留鎖及 `.part`。
 
 ## API
 
-搜尋、播放及清單管理使用 `Authorization: Bearer <API_TOKEN>`；上傳使用 `Authorization: Bearer <ADMIN_TOKEN>`。回傳 JSON 使用 camelCase，不包含私有 fileKey／磁碟路徑。
+搜尋、播放及清單管理使用 `Authorization: Bearer <API_TOKEN>`；上傳、YouTube 匯入與曲庫管理使用 `Authorization: Bearer <ADMIN_TOKEN>`。回傳 JSON 使用 camelCase，不包含私有 fileKey／磁碟路徑。
 
 | API | 用途 |
 | --- | --- |
 | GET /health | DB 與歌曲表可用時 200，否則 503 |
 | POST /v1/songs | multipart 音檔上傳，使用 ADMIN_TOKEN |
 | GET /v1/songs?query=&cursor=&limit=25 | 標題／演出者部分搜尋；items 與 nextCursor，limit 為 1–25 |
-| GET /v1/songs/:id | 標題、演出者、時長、MIME、大小、SHA-256、更新時間 |
+| GET /v1/songs/:id | 標題、演出者、專輯、曲風、年份、曲序、時長、MIME、大小、SHA-256、更新時間 |
 | GET /v1/songs/:id/audio | 驗證曲目與檔案後，由 Nginx 傳送音檔 |
 | HEAD /v1/songs/:id/audio | 取得完整 Content-Length，仍須授權 |
+| POST /admin/api/youtube | `{url}`，開始背景匯入，回 202 `{id}`；使用 ADMIN_TOKEN |
+| GET /admin/api/youtube/:id | 工作狀態 `{state, songId?, message?}`，state 為 downloading／imported／duplicate／failed |
+| GET /admin/api/songs?query=&cursor= | 管理用搜尋，包含停用歌曲與 status，每頁 25 筆 |
+| PATCH /admin/api/songs/:id | 修改 title／artist／album／genre／year／trackNumber，至少一個欄位；文字欄位傳 null 或空字串為清除；回 204 |
+| DELETE /admin/api/songs/:id | 永久刪除歌曲與音檔，可重複呼叫；回 204 |
 
 POST 欄位：`file` 必填，`title`／`artist` 選填，各最多 500 字元。
 
@@ -254,7 +284,7 @@ REMOTE_MUSIC_MODE=stream
 REMOTE_MUSIC_BUFFER_SECONDS=3
 ```
 
-`REMOTE_MUSIC_API_URL` 必須是可以串流音檔的 **Nginx 入口**。使用本機 Docker Compose 的預設 HTTP 埠時，同一主機的 Bot 可使用 `http://127.0.0.1/`；若已調整主機發布埠，須一起調整網址。不同主機的 Bot 請使用可連通的 HTTPS 網址。直接連 Fastify 的 `3000` 埠只能取得 `X-Accel-Redirect`，無法播放音檔。
+`REMOTE_MUSIC_API_URL` 必須是可以串流音檔的 **Nginx 完整 API 入口**。使用 Docker Compose 預設值時，同一主機的 Bot 可使用 `http://127.0.0.1:14080/`。跨主機可使用 Tailscale 位址，或可連通的 HTTPS 完整 API 入口。直接連 Fastify 的 `3000` 埠只能取得 `X-Accel-Redirect`，無法播放音檔。
 
 歌曲與個人清單共用 `REMOTE_MUSIC_API_URL`、`REMOTE_MUSIC_API_TOKEN`；Token 使用目前部署模式的 `API_TOKEN`，上傳管理使用另外的 `ADMIN_TOKEN`。Docker 模式的金鑰在根目錄 `.env`，本機 API 模式則在 `api/.env`；兩份既有設定不會自動同步。請透過安全的環境設定將金鑰提供給 Bot，不要提交金鑰到 Git。
 
@@ -330,7 +360,7 @@ Docker 部署修改根目錄 `.env`；Linux 本機 API 修改 `api/.env`。`scri
 | 設定 | 範例／預設值 | 用途 |
 | --- | --- | --- |
 | `API_TOKEN` | 腳本產生的 64 字元隨機金鑰 | 搜尋、查詢、播放及個人清單管理授權；至少 32 字元，必須替換範例占位文字 |
-| `ADMIN_TOKEN` | 另一組隨機金鑰 | 上傳授權；至少 32 字元且須與 API_TOKEN 不同，留空會停用上傳 |
+| `ADMIN_TOKEN` | 另一組隨機金鑰 | 上傳、YouTube 匯入與曲庫編輯／刪除授權；至少 32 字元且須與 API_TOKEN 不同，留空會停用這些管理功能 |
 | `MAX_AUDIO_BYTES` | `268435456`（256 MiB） | 每首音檔大小上限；HTTP 上傳即使設更大仍限制為 256 MiB，CLI 匯入使用設定值 |
 | `MIN_FREE_BYTES` | `536870912`（512 MiB） | 上傳／匯入時要求保留的磁碟空間 |
 | `LIBRARY_QUOTA_BYTES` | `10737418240`（10 GiB） | 曲庫容量上限，包含停用曲目 |
@@ -342,12 +372,15 @@ Docker 部署修改根目錄 `.env`；Linux 本機 API 修改 `api/.env`。`scri
 | 設定 | 預設值 | 用途 |
 | --- | --- | --- |
 | `SERVER_NAME` | 留空 | 留空使用本地 IP 的 HTTP；例如 `music.example.com` 啟用網域 HTTP 與自動 HTTPS，不填協定或連接埠 |
-| `NGINX_BIND` | `0.0.0.0` | 主機上綁定 80／443 的 IP；`0.0.0.0` 代表所有 IPv4 介面，也可指定主機實際 IP |
+| `HTTP_BIND` | `127.0.0.1` | 完整 API 在主機上的綁定位址，可指定後端的 Tailscale IPv4 |
+| `HTTP_PORT` | `14080` | 完整 API 在主機上的 HTTP 埠 |
+| `UPLOAD_PORT` | `14081` | 上傳入口在主機上的埠，綁定於 `127.0.0.1`，供同一台主機的 `cloudflared` 使用 |
 | `MUSIC_API_IMAGE` | `remote-music-api:local` | API 映像檔名稱；部署指令會在主機建置此映像檔 |
-| `MUSIC_DATA_ROOT` | `./data/container` | Docker 掛載的主機資料根目錄，底下包含 db／audio／inbox；更改路徑不會自動搬移既有資料 |
+| `MUSIC_DATA_ROOT` | `./data/container` | Docker 掛載的主機資料根目錄，底下包含 db／audio／inbox／youtube（選用的 cookies.txt）；更改路徑不會自動搬移既有資料 |
+| `YOUTUBE_PROXY` | `socks5h://warp:1080` | yt-dlp 使用的 proxy；預設走 compose 內的 WARP，設成空值則直接連線 |
 | `API_UPSTREAM` | `api:3000` | Nginx 轉發的 API 位址；完整 Docker 部署保留預設，本機 API 搭配 Docker Nginx 使用 `host.docker.internal:3000` |
 
-Docker 容器內的 Nginx 固定監聽 `0.0.0.0`；`NGINX_BIND` 控制的是主機發布連接埠的位址。本機 Nginx 的綁定位址直接修改 conf 裡的 `listen`，例如 `listen 10.0.0.86:80;`。
+Docker 容器內的 Nginx 會監聽容器介面。直接在主機執行 Nginx 時，請修改 conf 裡的 `listen`，例如 `listen 10.0.0.86:80;`。
 
 **`api/.env`：Linux 本機 API 設定**
 

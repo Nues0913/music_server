@@ -33,7 +33,10 @@ for (const file of files) {
             (from.startsWith('src/storage/') && to.startsWith('src/modules/')) ||
             (from.endsWith('/model.ts') && (to.endsWith('/service.ts') || to.endsWith('/routes.ts'))) ||
             (from === 'public/uploads/view.js' && /^public\/uploads\/(client|controller)\.js$/.test(to)) ||
-            (from === 'public/uploads/client.js' && to.startsWith('public/uploads/'))) {
+            (from === 'public/uploads/client.js' && to.startsWith('public/uploads/')) ||
+            (from === 'public/catalog/api.js' && to.startsWith('public/')) ||
+            (from.startsWith('public/catalog/') && to.startsWith('public/uploads/')) ||
+            (from.startsWith('src/modules/catalog/') && to.startsWith('src/modules/uploads/'))) {
             errors.push(`Forbidden dependency: ${from} -> ${to}`);
         }
     }

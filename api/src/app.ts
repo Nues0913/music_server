@@ -4,8 +4,10 @@ import { registerPlaylists } from './modules/playlists/routes.js';
 import { PlaylistService } from './modules/playlists/service.js';
 import { registerSongs } from './modules/songs/routes.js';
 import { SongService } from './modules/songs/service.js';
+import { registerCatalog } from './modules/catalog/routes.js';
+import { CatalogService } from './modules/catalog/service.js';
 import { registerAdmin } from './modules/admin/routes.js';
-import { registerUpload } from './modules/uploads/routes.js';
+import { registerUpload, registerYoutube } from './modules/uploads/routes.js';
 import { UploadService, type UploadOptions } from './modules/uploads/service.js';
 
 export interface AppOptions {
@@ -31,7 +33,13 @@ export function buildApp(options: AppOptions) {
   registerAdmin(app, upload?.maxBytes ?? 256 * 1024 * 1024, Boolean(upload));
   app.register(async scope => registerSongs(scope, new SongService(db, audioRoot), token), { prefix: '/v1' });
   app.register(async scope => registerPlaylists(scope, new PlaylistService(db), token), { prefix: '/v1' });
-  if (upload) app.register(async scope => registerUpload(scope, new UploadService(db, audioRoot, upload), upload));
+  if (upload) {
+    // One UploadService owns the single ingest slot shared by file uploads and YouTube imports.
+    const uploads = new UploadService(db, audioRoot, upload);
+    app.register(async scope => registerUpload(scope, uploads, upload));
+    app.register(async scope => registerYoutube(scope, uploads, upload.adminToken), { prefix: '/admin/api' });
+    app.register(async scope => registerCatalog(scope, new CatalogService(db, audioRoot), upload.adminToken), { prefix: '/admin/api' });
+  }
   app.get('/health', async (_request, reply) => {
     try {
       await db.song.findFirst({ select: { id: true } });

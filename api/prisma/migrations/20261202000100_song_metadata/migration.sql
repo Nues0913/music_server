@@ -1,0 +1,4 @@
+ALTER TABLE "songs" ADD COLUMN "album" TEXT;
+ALTER TABLE "songs" ADD COLUMN "genre" TEXT;
+ALTER TABLE "songs" ADD COLUMN "year" INTEGER;
+ALTER TABLE "songs" ADD COLUMN "track_number" INTEGER;

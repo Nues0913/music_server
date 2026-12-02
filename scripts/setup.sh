@@ -3,7 +3,7 @@ set -euo pipefail
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 command -v openssl >/dev/null || { echo 'Install openssl first.' >&2; exit 1; }
 umask 077
-mkdir -p "$project_root"/data/{db,audio,inbox,container/db,container/audio,container/inbox}
+mkdir -p "$project_root"/data/{db,audio,inbox,container/db,container/audio,container/inbox,container/youtube}
 chmod 755 "$project_root/data" "$project_root/data/audio" "$project_root/data/container" "$project_root/data/container/audio"
 if [ ! -e "$project_root/.env" ]; then
   export SETUP_API_TOKEN="$(openssl rand -hex 32)" SETUP_ADMIN_TOKEN="$(openssl rand -hex 32)"

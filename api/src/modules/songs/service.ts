@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 import type { PrismaClient } from '@prisma/client';
 import { resolveAudio } from '../../storage/audioFiles.js';
 
-const publicFields = { id: true, title: true, artist: true, durationSeconds: true,
+const publicFields = { id: true, title: true, artist: true, album: true, genre: true, year: true, trackNumber: true, durationSeconds: true,
   mimeType: true, byteSize: true, sha256: true, updatedAt: true } as const;
 export interface SongQuery { query?: string; cursor?: string; limit?: number; }
 export class SongError extends Error {

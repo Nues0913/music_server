@@ -31,3 +31,5 @@ if [ -n "$SERVER_NAME" ]; then
 fi
 envsubst '${NGINX_BIND} ${API_UPSTREAM} ${AUDIO_ROOT} ${SERVER_NAME} ${ACME_DIRECTORY} ${ACME_STATE} ${ACME_TRUSTED_CERT}' \
     < "/opt/music-nginx/$template" > /etc/nginx/conf.d/default.conf
+envsubst '${API_UPSTREAM}' \
+    < /opt/music-nginx/upload.conf.template > /etc/nginx/conf.d/upload.conf

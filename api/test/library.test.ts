@@ -143,7 +143,7 @@ function multipartPayload(file: Buffer, filename = '上傳.wav', extra = '', fie
 test('admin UI does not expose credentials; playback token cannot upload', async () => {
   const page = await app.inject('/admin');
   assert.equal(page.statusCode, 200);
-  assert.match(page.body, /新增歌曲/);
+  assert.match(page.body, /管理歌曲/);
   assert.ok(!page.body.includes(adminToken));
   assert.ok(!page.body.includes(token));
   assert.match(page.headers['content-security-policy'] as string, /frame-ancestors 'none'/);
@@ -210,4 +210,46 @@ test('aborted upload releases the slot and removes staging without inserting a s
   assert.equal(await db.song.count(), count);
   const next = await app.inject({ method: 'POST', url: '/v1/songs', ...multipartPayload(wav()) });
   assert.equal(next.statusCode, 200, next.body);
+});
+
+test('admin catalog edits and deletes a deduplicated YouTube import with the existing admin token', async () => {
+  const audio = wav(); audio.writeInt16LE(2811, 44);
+  const source = join(options.inbox, 'admin-catalog.wav');
+  await writeFile(source, audio);
+  const first = await importFile(options, source);
+  const videoId = 'abcDEF123_-';
+  const duplicate = await importFile({ ...options, videoId }, source);
+  assert.deepEqual(duplicate, { status: 'duplicate', id: first.id });
+  const original = await db.song.findUniqueOrThrow({ where: { id: first.id } });
+  const endpoint = '/admin/api/songs/' + first.id;
+  const admin = { authorization: 'Bearer ' + adminToken };
+  for (const method of ['PATCH', 'DELETE'] as const) {
+    assert.equal((await app.inject({ url: endpoint, headers, method })).statusCode, 401);
+  }
+  assert.equal((await app.inject({ method: 'POST', url: '/admin/api/youtube', headers: admin,
+    payload: { url: 'https://example.org/watch?v=' + videoId } })).statusCode, 400);
+  const job = await app.inject({ method: 'POST', url: '/admin/api/youtube', headers: admin,
+    payload: { url: 'https://youtu.be/' + videoId } });
+  assert.equal(job.statusCode, 202);
+  let state;
+  for (let n = 0; n < 50; n++) {
+    state = (await app.inject({ url: '/admin/api/youtube/' + job.json().id, headers: admin })).json();
+    if (state.state !== 'downloading') break;
+    await delay(10);
+  }
+  assert.deepEqual(state, { state: 'duplicate', songId: first.id });
+  const update = await app.inject({ url: endpoint, method: 'PATCH', headers: admin,
+    payload: { title: '更新歌名', artist: '測試演出者', album: '首張專輯', genre: '民謠', year: 2020, trackNumber: 2 } });
+  assert.equal(update.statusCode, 204);
+  const page = await app.inject({ url: '/admin/api/songs', query: { query: '更新歌名' }, headers: admin });
+  assert.deepEqual(page.json().items, [{ id: first.id, title: '更新歌名', artist: '測試演出者', album: '首張專輯', genre: '民謠', year: 2020, trackNumber: 2, status: 'active' }]);
+  assert.equal((await app.inject({ url: endpoint, method: 'PATCH', headers: admin, payload: { artist: '新歌手', album: null } })).statusCode, 204);
+  const edited = (await app.inject({ url: '/v1/songs/' + first.id, headers })).json();
+  assert.equal(edited.artist, '新歌手'); assert.equal(edited.album, null); assert.equal(edited.year, 2020);
+  assert.equal((await app.inject({ url: endpoint, method: 'DELETE', headers: admin })).statusCode, 204);
+  assert.equal((await app.inject({ url: endpoint, method: 'DELETE', headers: admin })).statusCode, 204);
+  assert.equal(await db.youtubeSource.count({ where: { videoId } }), 0);
+  assert.equal(await db.song.count({ where: { id: first.id } }), 0);
+  await assert.rejects(readFile(join(options.audioRoot, original.fileKey)), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(source), audio);
 });

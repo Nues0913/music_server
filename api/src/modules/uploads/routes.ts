@@ -1,8 +1,10 @@
 import multipart from '@fastify/multipart';
 import type { FastifyInstance } from 'fastify';
 import { bearerAuth } from '../../shared/http/auth.js';
-import { uploadFailure } from './errors.js';
+import { boundedString, idParams, objectSchema } from '../../shared/http/schemas.js';
+import { UploadError, uploadFailure } from './errors.js';
 import { UploadService, type UploadOptions } from './service.js';
+import { youtubeId } from './youtube.js';
 
 export async function registerUpload(app: FastifyInstance, service: Pick<UploadService, 'upload'>, options: UploadOptions) {
   await app.register(multipart, { limits: { files: 1, fields: 2, parts: 3, fieldNameSize: 50,
@@ -21,4 +23,21 @@ export async function registerUpload(app: FastifyInstance, service: Pick<UploadS
       return reply.code(failure.status).send({ error: failure.error });
     }
   });
+}
+
+/** Background YouTube/YouTube Music import: POST returns a job ID that the admin page polls. */
+export function registerYoutube(app: FastifyInstance, service: Pick<UploadService, 'startYoutube' | 'job' | 'drain'>, adminToken: string) {
+  app.addHook('onRequest', bearerAuth(adminToken, '請輸入管理者金鑰'));
+  app.addHook('onClose', () => service.drain());
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof UploadError) return reply.code(error.status).send({ error: error.message });
+    throw error;
+  });
+  app.post<{ Body: { url: string } }>('/youtube', {
+    bodyLimit: 8192, schema: { body: objectSchema({ url: boundedString(2048) }) },
+  }, async (request, reply) => {
+    const job = service.startYoutube(youtubeId(request.body.url), error => request.log.error({ err: error }, 'YouTube import failed'));
+    return reply.code(202).send(job);
+  });
+  app.get<{ Params: { id: string } }>('/youtube/:id', { schema: { params: idParams } }, async request => service.job(request.params.id));
 }

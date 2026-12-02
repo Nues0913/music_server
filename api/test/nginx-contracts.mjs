@@ -40,14 +40,15 @@ try {
   const saved = await importFile(options, source);
   docker(['network', 'create', network]); createdNetwork = true;
   docker(['run', '-d', '--name', container, '--network', network, '--add-host', 'host.docker.internal:host-gateway',
-    '-p', '127.0.0.1::80', '-e', `API_UPSTREAM=host.docker.internal:${apiPort}`, '-e', 'AUDIO_ROOT=/fixture/audio',
+    '-p', '127.0.0.1::80', '-p', '127.0.0.1::8080', '-e', `API_UPSTREAM=host.docker.internal:${apiPort}`, '-e', 'AUDIO_ROOT=/fixture/audio',
     '-v', `${root}:/fixture:ro`, '-v', `${nginxRoot}:/opt/music-nginx:ro`,
     '-v', `${nginxRoot}/nginx.conf:/etc/nginx/nginx.conf:ro`,
     '-v', `${nginxRoot}/locations.conf:/etc/nginx/snippets/music-locations.conf:ro`,
     '-v', `${nginxRoot}/docker-start.sh:/docker-entrypoint.d/25-music-config.sh:ro`,
     'nginx:1.30-alpine']); createdContainer = true;
-  const port = JSON.parse(docker(['inspect', container]))[0].NetworkSettings.Ports['80/tcp'][0].HostPort;
-  const base = `http://127.0.0.1:${port}/`;
+  const ports = JSON.parse(docker(['inspect', container]))[0].NetworkSettings.Ports;
+  const base = `http://127.0.0.1:${ports['80/tcp'][0].HostPort}/`;
+  const uploadBase = `http://127.0.0.1:${ports['8080/tcp'][0].HostPort}/`;
   let healthy = false;
   for (let attempt = 0; attempt < 30; attempt++) {
     try { const response = await fetch(`${base}health`); healthy = response.status === 200; await response.body?.cancel(); if (healthy) break; }
@@ -67,6 +68,20 @@ try {
   assert.equal(response.status, 413); await response.body?.cancel();
   response = await fetch(`${base}protected-audio/fixture.wav`); assert.equal(response.status, 404); await response.body?.cancel();
   console.log('PASS: host alias startup, Nginx syntax, 100-song playlist JSON, size and private audio boundaries');
+
+  for (const path of ['admin', 'admin/app.js', 'admin/style.css', 'admin/config', 'admin/uploads/client.js', 'admin/catalog/songs.js']) {
+    response = await fetch(`${uploadBase}${path}`);
+    assert.equal(response.status, 200, path); await response.body?.cancel();
+  }
+  for (const path of ['v1/songs', `v1/songs/${saved.id}/audio`, 'v1/playlists', 'protected-audio/fixture.wav', 'health']) {
+    response = await fetch(`${uploadBase}${path}`, { headers });
+    assert.equal(response.status, 404, path); await response.body?.cancel();
+  }
+  response = await fetch(`${uploadBase}admin/api/songs`);
+  assert.equal(response.status, 401); await response.body?.cancel();
+  response = await fetch(`${uploadBase}admin/api/songs`, { headers: { authorization: `Bearer ${adminToken}` } });
+  assert.equal(response.status, 200); await response.body?.cancel();
+  console.log('PASS: public listener serves upload assets and admin catalog API, keeps the authenticated library API private');
 
   if (process.argv[2]) {
     process.env.REMOTE_MUSIC_API_URL = base; process.env.REMOTE_MUSIC_API_TOKEN = token;
@@ -97,7 +112,7 @@ try {
     const data = new FormData(); data.append('title', values.title); data.append('artist', values.artist);
     data.append('file', new Blob([buffer], { type: 'audio/wav' }), values.file.name);
     const controller = new AbortController();
-    const done = fetch(`${base}v1/songs`, { method: 'POST', headers: { authorization: `Bearer ${adminToken}` }, body: data, signal: controller.signal }).then(async response => {
+    const done = fetch(`${uploadBase}v1/songs`, { method: 'POST', headers: { authorization: `Bearer ${adminToken}` }, body: data, signal: controller.signal }).then(async response => {
       statuses.push(response.status);
       if (!response.ok) { await response.body?.cancel(); throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status, retryAfter: response.headers.get('retry-after') }); }
       return response.json();

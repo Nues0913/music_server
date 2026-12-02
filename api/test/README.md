@@ -11,7 +11,7 @@ npm run build
 npm test
 ```
 
-使用獨立暫存 SQLite，測試授權、中文搜尋、分頁、匯入／上傳去重、停用、路徑與容量限制、metadata、失敗清理及 HTTP 中斷。
+使用獨立暫存 SQLite，測試授權、中文搜尋、分頁、匯入／上傳去重、YouTube 影片 ID 去重、曲庫編輯與刪除、停用、路徑與容量限制、metadata、失敗清理及 HTTP 中斷。YouTube 實際下載需要網路，不在自動測試內；部署後以管理頁貼上網址驗證。
 
 ## 經 Nginx 測試
 

@@ -10,9 +10,14 @@ datasource db {
 
 model Song {
   id              String   @id @default(uuid())
+  youtubeSources   YoutubeSource[]
   fileKey         String   @unique @map("file_key")
   title           String
   artist          String?
+  album           String?
+  genre           String?
+  year            Int?
+  trackNumber     Int?     @map("track_number")
   durationSeconds Float?   @map("duration_seconds")
   mimeType        String   @map("mime_type")
   byteSize        Int      @map("byte_size")
@@ -27,6 +32,15 @@ model Song {
   @@map("songs")
 }
 
+
+model YoutubeSource {
+  videoId String @id @map("video_id")
+  songId  String @map("song_id")
+  song    Song   @relation(fields: [songId], references: [id], onDelete: Cascade)
+
+  @@index([songId])
+  @@map("youtube_sources")
+}
 
 model Playlist {
   id         String          @id @default(uuid())
