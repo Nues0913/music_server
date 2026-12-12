@@ -14,6 +14,6 @@ export async function assertLibraryQuota(db: PrismaClient, size: number, quotaBy
 
 export async function uploadDiskBudget(root: string, minFreeBytes: number) {
   const space = await statfs(root);
-  // An upload needs both its staging file and the subsequent import copy.
+  // Keep conservative staging headroom for downloader post-processing and transient files.
   return Math.floor((space.bavail * space.bsize - minFreeBytes) / 2);
 }

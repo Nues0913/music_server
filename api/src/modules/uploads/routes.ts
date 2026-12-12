@@ -36,7 +36,14 @@ export function registerYoutube(app: FastifyInstance, service: Pick<UploadServic
   app.post<{ Body: { url: string } }>('/youtube', {
     bodyLimit: 8192, schema: { body: objectSchema({ url: boundedString(2048) }) },
   }, async (request, reply) => {
-    const job = service.startYoutube(youtubeId(request.body.url), error => request.log.error({ err: error }, 'YouTube import failed'));
+    const { log } = request;
+    const started = performance.now();
+    const job = service.startYoutube(youtubeId(request.body.url), outcome => {
+      const event = { ...outcome, durationMs: Math.round(performance.now() - started) };
+      if (outcome.state !== 'failed') log.info(event, 'YouTube import completed');
+      else if (outcome.status === 503) log.error(event, 'YouTube import failed');
+      else log.warn(event, 'YouTube import failed');
+    });
     return reply.code(202).send(job);
   });
   app.get<{ Params: { id: string } }>('/youtube/:id', { schema: { params: idParams } }, async request => service.job(request.params.id));

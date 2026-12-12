@@ -1,4 +1,4 @@
-import Fastify, { type FastifyError } from 'fastify';
+import Fastify, { LogController, type FastifyError } from 'fastify';
 import type { PrismaClient } from '@prisma/client';
 import { registerPlaylists } from './modules/playlists/routes.js';
 import { PlaylistService } from './modules/playlists/service.js';
@@ -18,9 +18,23 @@ export function buildApp(options: AppOptions) {
   const { db, token, audioRoot, upload } = options;
   const app = Fastify({
     logger: options.logging ? { level: process.env.LOG_LEVEL ?? 'info', redact: ['req.headers.authorization'] } : false,
+    logController: new LogController({ disableRequestLogging: true }),
     bodyLimit: 1024, requestTimeout: 900000, connectionTimeout: 60000,
     ajv: { customOptions: { removeAdditional: false } },
   });
+  if (options.logging) {
+    // Only log the route template. URLs can contain search text, song IDs or job IDs.
+    app.addHook('onResponse', async (request, reply) => {
+      const route = request.routeOptions.url ?? 'unmatched';
+      if (route === '/health' && reply.statusCode === 200) return;
+      const event = { method: request.method, route, status: reply.statusCode, responseTime: reply.elapsedTime };
+      if (reply.statusCode >= 500) request.log.error(event, 'Request failed');
+      else request.log.info(event, 'Request completed');
+    });
+    app.addHook('onRequestAbort', async request => {
+      request.log.warn({ method: request.method, route: request.routeOptions.url }, 'Request aborted');
+    });
+  }
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error.validation) return reply.code(400).send({ error: 'Invalid request', details: error.validation });
     if (error.statusCode && error.statusCode >= 400 && error.statusCode < 500) {

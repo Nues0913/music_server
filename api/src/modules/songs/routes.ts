@@ -19,13 +19,18 @@ export function registerSongs(app: FastifyInstance, service: Pick<SongService, k
   app.get<{ Params: { id: string } }>('/songs/:id/audio', { schema: { params: idParams } }, async (request, reply) => {
     const audio = await service.audio(request.params.id);
     // Nginx owns response bytes, Content-Length, HEAD and Range handling.
-    return reply.header('X-Accel-Redirect', `/protected-audio/${audio.fileKey}`).type(audio.mimeType).send();
+    return reply.header('Cache-Control', 'private, no-store')
+      .header('X-Accel-Redirect', `/protected-audio/${audio.fileKey}`).type(audio.mimeType).send();
   });
   app.get<{ Params: { id: string } }>('/songs/:id/cover', { schema: { params: idParams } }, async (request, reply) => {
     const cover = await service.cover(request.params.id);
     // bearerAuth sets no-store; covers may be cached privately and revalidated by the audio hash.
     reply.header('Cache-Control', 'private, max-age=86400').header('ETag', cover.etag);
-    if (request.headers['if-none-match'] === cover.etag) return reply.code(304).send();
+    const validators = request.headers['if-none-match'];
+    if (validators?.split(',').some(value => {
+      const tag = value.trim();
+      return tag === '*' || tag === cover.etag || tag === 'W/' + cover.etag;
+    })) return reply.code(304).send();
     return reply.type(cover.mimeType).send(cover.data);
   });
 }

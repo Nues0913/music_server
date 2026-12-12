@@ -9,8 +9,8 @@ services:
     init: true
     restart: unless-stopped
     # YouTube imports run yt-dlp's node JS challenge solver (~200 MB) next to the API.
-    mem_limit: 640m
-    memswap_limit: 640m
+    mem_limit: 768m
+    memswap_limit: 768m
     pids_limit: 96
     environment:
       NODE_ENV: production
@@ -49,8 +49,8 @@ services:
     build: ./warp
     init: true
     restart: unless-stopped
-    mem_limit: 160m
-    memswap_limit: 160m
+    mem_limit: 256m
+    memswap_limit: 256m
     pids_limit: 64
     volumes:
       - warp-state:/var/lib/cloudflare-warp

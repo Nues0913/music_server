@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, readdir, realpath, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, lstat, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import type { PrismaClient } from '@prisma/client';
 import { inspectImportSource } from '../../storage/importSource.js';
 import { assertDiskCapacity, assertLibraryQuota, type CapacityLimits } from '../../storage/capacity.js';
-import { audioMatches, copyAudio } from '../../storage/copyAudio.js';
+import { audioMatches, copyAudio, moveUpload } from '../../storage/copyAudio.js';
+import { InvalidAudioError } from '../../storage/errors.js';
 import { fileKeyPattern, resolveAudio } from '../../storage/audioFiles.js';
 import { audioMimeType } from '../../storage/formats.js';
 import { withImportLock } from '../../storage/importLock.js';
@@ -27,13 +28,34 @@ export async function findYoutubeRecording(db: PrismaClient, audioRoot: string, 
 }
 
 export async function importFile(options: ImportOptions, source: string, labels: ImportLabels = {}) {
-  const { db, audioRoot } = options;
   const input = await inspectImportSource(options.inbox, source, options.maxBytes);
-  // One importer owns publication and capacity checks.
-  return withImportLock(audioRoot, () => publish(options, input, labels));
+  return withImportLock(options.audioRoot, () => publish(options, input, labels, 'inbox'));
 }
 
-async function publish(options: ImportOptions, input: Awaited<ReturnType<typeof inspectImportSource>>, labels: ImportLabels) {
+/** Only UploadService owns disposable sources. CLI imports always preserve the inbox file. */
+export async function importStagedUpload(options: ImportOptions, source: string, labels: ImportLabels) {
+  const input = await inspectImportSource(options.inbox, source, options.maxBytes);
+  const staging = dirname(input.path);
+  if (dirname(staging) !== join(await realpath(options.audioRoot), '.uploads') || !basename(staging).startsWith('upload-')) {
+    throw new InvalidAudioError('Expected a server upload directory');
+  }
+  return withImportLock(options.audioRoot, () => publish(options, input, labels, 'upload'));
+}
+
+type ImportInput = Awaited<ReturnType<typeof inspectImportSource>>;
+type Origin = 'inbox' | 'upload';
+
+async function prepareAudio(options: ImportOptions, input: ImportInput, temporary: string, origin: Origin) {
+  if (origin === 'upload') {
+    await assertDiskCapacity(options.audioRoot, 0, options.minFreeBytes);
+    const moved = await moveUpload(input.path, temporary, input.size);
+    if (moved) return moved;
+  }
+  await assertDiskCapacity(options.audioRoot, input.size, options.minFreeBytes);
+  return copyAudio(input.path, temporary, input.size, options.maxBytes);
+}
+
+async function publish(options: ImportOptions, input: ImportInput, labels: ImportLabels, origin: Origin) {
   const { db, audioRoot, videoId } = options;
   const fileKey = `${randomUUID()}${input.extension}`;
   const temporary = join(audioRoot, `${fileKey}.part`), destination = join(audioRoot, fileKey);
@@ -41,8 +63,9 @@ async function publish(options: ImportOptions, input: Awaited<ReturnType<typeof 
   try {
     const known = videoId ? await findYoutubeRecording(db, audioRoot, videoId) : null;
     if (known?.valid) return { status: 'duplicate' as const, id: known.song.id };
-    await assertDiskCapacity(audioRoot, input.size, options.minFreeBytes);
-    const fingerprint = await copyAudio(input.path, temporary, input.size, options.maxBytes);
+    const fingerprint = await prepareAudio(options, input, temporary, origin);
+    // Downloaders can create mode 0600 files. Nginx runs as a different user.
+    if (origin === 'upload') await chmod(temporary, 0o644);
     if (known && fingerprint.sha256 !== known.song.sha256) throw new ImportConflictError('曲庫中的原音檔已損壞且重新下載的內容不同，請先刪除該歌曲再匯入');
     const duplicate = await db.song.findUnique({ where: { sha256: fingerprint.sha256 } });
     if (duplicate) {

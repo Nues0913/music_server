@@ -20,7 +20,7 @@ export function youtubeId(input: string) {
 }
 
 /** YouTube rejected the current egress IP as a bot; a new egress IP usually succeeds. */
-class BotCheckError extends UploadError {}
+export class BotCheckError extends UploadError {}
 
 /**
  * Downloads one track into staging. On a bot check, asks `rotateEgress` (the WARP sidecar) for a new
@@ -34,11 +34,23 @@ export async function downloadYoutube(videoId: string, staging: string, limit: n
   }
 }
 
+/** Only forward runtime, locale and network settings. Child processes do not need API credentials or the API heap cap. */
+export function downloaderEnvironment(source: NodeJS.ProcessEnv) {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of [
+    'PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'LANG', 'LC_ALL', 'LC_CTYPE', 'PYTHONPATH',
+    'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE', 'YOUTUBE_PROXY',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  ]) {
+    if (source[key] !== undefined) env[key] = source[key];
+  }
+  return env;
+}
+
 const script = fileURLToPath(new URL('../../../scripts/download-youtube.py', import.meta.url));
 async function runDownloader(videoId: string, staging: string, limit: number) {
   const { stdout } = await promisify(execFile)('python3', [script, videoId, String(limit)], {
-    // NODE_OPTIONS caps the API heap at 128 MB; yt-dlp's node JS challenge solver must not inherit it.
-    cwd: staging, env: { ...process.env, NODE_OPTIONS: '' }, timeout: 8 * 60_000, maxBuffer: 256 * 1024, killSignal: 'SIGKILL',
+    cwd: staging, env: downloaderEnvironment(process.env), timeout: 8 * 60_000, maxBuffer: 256 * 1024, killSignal: 'SIGKILL',
   }).catch((error: Error & { code?: number; stderr?: string; killed?: boolean }) => {
     if (error.code === 3) throw new UploadError(413, '音檔超過下載容量');
     if (error.stderr?.includes('confirm you’re not a bot') || error.stderr?.includes("confirm you're not a bot")) {

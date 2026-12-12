@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,6 +20,66 @@ const adminToken = 'nginx-fixture-admin-token-012345678901234567890';
 let db, app, createdNetwork = false, createdContainer = false, logger;
 const upstreams = new Set();
 const docker = args => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+async function checkPlayback(songUrl, headers, bytes) {
+  const audio = `${songUrl}/audio`;
+  const unauthorized = await fetch(audio, { headers: { range: 'bytes=0-1' } });
+  assert.equal(unauthorized.status, 401);
+  await unauthorized.body?.cancel();
+  const head = await fetch(audio, { headers, method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-length'), String(bytes.length));
+  assert.equal(head.headers.get('accept-ranges'), 'bytes');
+  assert.equal(head.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(head.headers.get('cache-control'), /private/);
+  const etag = head.headers.get('etag');
+  assert.match(etag, /^".+"$/);
+  const unchanged = await fetch(audio, { headers: { ...headers, 'if-none-match': etag } });
+  assert.equal(unchanged.status, 304);
+
+  async function checkRange(range, start, end, validators = {}) {
+    const response = await fetch(audio, { headers: { ...headers, range, ...validators } });
+    assert.equal(response.status, 206, range);
+    assert.equal(response.headers.get('content-range'), `bytes ${start}-${end}/${bytes.length}`);
+    assert.equal(response.headers.get('content-length'), String(end - start + 1));
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes.subarray(start, end + 1));
+  }
+  await checkRange('bytes=0-1', 0, 1);
+  await checkRange('bytes=-128', bytes.length - 128, bytes.length - 1);
+  await checkRange('bytes=1024-', 1024, bytes.length - 1, { 'if-range': etag });
+  const stale = await fetch(audio, { headers: { ...headers, range: 'bytes=1024-', 'if-range': '"old"' } });
+  assert.equal(stale.status, 200);
+  assert.deepEqual(Buffer.from(await stale.arrayBuffer()), bytes);
+  const pastEnd = await fetch(audio, { headers: { ...headers, range: `bytes=${bytes.length}-` } });
+  assert.equal(pastEnd.status, 416);
+  assert.equal(pastEnd.headers.get('content-range'), `bytes */${bytes.length}`);
+  await pastEnd.body?.cancel();
+  console.log('PASS: authenticated HEAD, prefix/suffix/open ranges, If-Range, 416 and nosniff through X-Accel');
+
+  // Keep each wave below the per-client connection cap. The WAV fixture has no artwork.
+  async function burst(url, expected) {
+    const statuses = await Promise.all(Array.from({ length: 4 }, async () => {
+      const response = await fetch(url, { headers });
+      await response.arrayBuffer();
+      assert.ok([expected, 429].includes(response.status), `${url} returned ${response.status}`);
+      return response.status;
+    }));
+    return statuses.includes(429);
+  }
+  let throttled = false;
+  for (let wave = 0; wave < 32 && !throttled; wave++) {
+    const [apiLimited, coverLimited] = await Promise.all([burst(songUrl, 200), burst(`${songUrl}/cover`, 404)]);
+    throttled = apiLimited && coverLimited;
+  }
+  assert.ok(throttled, 'both metadata and artwork must encounter 429 before testing playback isolation');
+  await Promise.all(Array.from({ length: 8 }, (_, index) => {
+    const start = 44 + index * 2000;
+    return checkRange(`bytes=${start}-${start + 1999}`, start, start + 1999);
+  }));
+  console.log('PASS: eight concurrent seeks still return the correct bytes during API and artwork throttling');
+}
+
 try {
   await mkdir(audioRoot); await mkdir(inbox);
   const databaseUrl = `file:${join(root, 'test.db')}?connection_limit=1`;
@@ -36,12 +96,17 @@ try {
   buffer.writeUInt32LE(16, 16); buffer.writeUInt16LE(1, 20); buffer.writeUInt16LE(1, 22);
   buffer.writeUInt32LE(8000, 24); buffer.writeUInt32LE(16000, 28); buffer.writeUInt16LE(2, 32); buffer.writeUInt16LE(16, 34);
   buffer.write('data', 36); buffer.writeUInt32LE(16000, 40);
+  // Distinguishable samples catch a seek returning the wrong part of the recording.
+  for (let offset = 46; offset < buffer.length; offset += 2) buffer.writeUInt16LE(offset, offset);
   const source = join(inbox, 'fixture.wav'); await writeFile(source, buffer);
   const saved = await importFile(options, source);
+  const { fileKey } = await db.song.findUniqueOrThrow({ where: { id: saved.id }, select: { fileKey: true } });
+  await chmod(audioRoot, 0o755);
+  await chmod(join(audioRoot, fileKey), 0o644);
   docker(['network', 'create', network]); createdNetwork = true;
   docker(['run', '-d', '--name', container, '--network', network, '--add-host', 'host.docker.internal:host-gateway',
     '-p', '127.0.0.1::80', '-p', '127.0.0.1::8080', '-e', `API_UPSTREAM=host.docker.internal:${apiPort}`, '-e', 'AUDIO_ROOT=/fixture/audio',
-    '-v', `${root}:/fixture:ro`, '-v', `${nginxRoot}:/opt/music-nginx:ro`,
+    '-v', `${audioRoot}:/fixture/audio:ro`, '-v', `${nginxRoot}:/opt/music-nginx:ro`,
     '-v', `${nginxRoot}/nginx.conf:/etc/nginx/nginx.conf:ro`,
     '-v', `${nginxRoot}/locations.conf:/etc/nginx/snippets/music-locations.conf:ro`,
     '-v', `${nginxRoot}/docker-start.sh:/docker-entrypoint.d/25-music-config.sh:ro`,
@@ -66,14 +131,14 @@ try {
   assert.equal(response.status, 201, await response.text());
   response = await fetch(`${base}v1/playlists`, { method: 'POST', headers, body: ' '.repeat(512 * 1024 + 1) });
   assert.equal(response.status, 413); await response.body?.cancel();
-  response = await fetch(`${base}protected-audio/fixture.wav`); assert.equal(response.status, 404); await response.body?.cancel();
+  response = await fetch(`${base}protected-audio/${fileKey}`, { headers }); assert.equal(response.status, 404); await response.body?.cancel();
   console.log('PASS: host alias startup, Nginx syntax, 100-song playlist JSON, size and private audio boundaries');
 
   for (const path of ['admin', 'admin/app.js', 'admin/style.css', 'admin/config', 'admin/uploads/client.js', 'admin/catalog/songs.js']) {
     response = await fetch(`${uploadBase}${path}`);
     assert.equal(response.status, 200, path); await response.body?.cancel();
   }
-  for (const path of ['v1/songs', `v1/songs/${saved.id}/audio`, 'v1/playlists', 'protected-audio/fixture.wav', 'health']) {
+  for (const path of ['v1/songs', `v1/songs/${saved.id}/audio`, `v1/songs/${saved.id}/cover`, 'v1/playlists', `protected-audio/${fileKey}`, 'health']) {
     response = await fetch(`${uploadBase}${path}`, { headers });
     assert.equal(response.status, 404, path); await response.body?.cancel();
   }
@@ -123,6 +188,16 @@ try {
   assert.ok(statuses.includes(429), 'batch should exercise actual rate-limit retry');
   assert.equal(entries.length, 30); assert.ok(entries.every(e => e.state === 'duplicate'));
   console.log('PASS: 30-file admin batch recovers from actual Nginx 429 without failing valid files');
+  await checkPlayback(`${base}v1/songs/${saved.id}`, headers, buffer);
+  const transfers = docker(['logs', container]).split('\n').filter(line => line.startsWith('{"operation"')).map(line => JSON.parse(line));
+  const seeks = transfers.filter(row => row.operation === 'audio' && row.status === 206 && row.bytes === 2000);
+  assert.equal(seeks.length, 8);
+  assert.ok(seeks.every(row => row.complete === 'OK' && row.length === '2000' && row.seconds >= 0));
+  assert.ok(transfers.some(row => row.operation === 'audio' && row.status === 416));
+  assert.ok(transfers.some(row => row.operation === 'cover' && row.status === 429));
+  const logged = JSON.stringify(transfers);
+  for (const secret of [token, adminToken, fileKey, saved.id]) assert.ok(!logged.includes(secret));
+  console.log('PASS: transfer logs report final status and bytes without identifiers or credentials');
 
   // The host alias fix must not pin a Compose service to its startup IP.
   async function startUpstream(name, content) {

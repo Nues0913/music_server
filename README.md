@@ -2,48 +2,74 @@
 
 Fastify + Prisma + SQLite 音樂 API，Nginx 負責串流。支援搜尋、播放、上傳、YouTube／YouTube Music 匯入、歌曲資訊編輯、刪除與停用。
 
-設定根目錄 `.env` 的 `SERVER_NAME`：
+## 選擇入口
 
-| SERVER_NAME | 入口 |
-| --- | --- |
-| 留空 | 預設 `http://127.0.0.1:14080/admin` |
-| `music.example.com` | 啟用 Nginx 網域設定。若要直接對外提供 HTTP／HTTPS，需另外發布相應的主機埠。 |
+| 用途 | 預設入口 | 可用功能 |
+| --- | --- | --- |
+| Discord Bot 或其他受信任的用戶端 | `http://127.0.0.1:14080` | 搜尋、封面、音訊串流、播放清單、管理與健康檢查 |
+| Cloudflare Tunnel 的本機來源 | `http://127.0.0.1:14081` | 管理頁、檔案上傳、YouTube 匯入與曲庫編輯。播放用的 `GET /v1/songs`、音訊、封面與清單 API 回傳 404 |
 
-有網域時，Nginx 原生 ACME 自動申請、載入與續期 Let's Encrypt 憑證，HTTP／HTTPS 都提供服務。
+Bot 使用 `API_TOKEN`，管理操作使用獨立的 `ADMIN_TOKEN`。公開管理頁時，請將 Tunnel 指向第二個入口。兩個入口共用同一份曲庫。
+
+- [Docker 部署](#docker-部署)包含 Cloudflare Tunnel 和 Tailscale 分流設定。
+- [Linux 本機開發](#linux-本機開發)提供主機 Nginx 和 Docker Nginx 設定。
+- [串流與連線診斷](#串流與連線診斷)說明如何判讀分段請求、限流與傳輸中斷。
+- [測試方式](api/test/README.md)與[程式架構](docs/architecture.md)供開發和維護時參考。
 
 ## Docker 部署
 
-需要 Docker Engine、Compose plugin 與 OpenSSL。在根目錄執行：
+準備 Docker Engine、Compose plugin 與 OpenSSL。在專案根目錄執行下列指令。
 
 ```bash
 bash scripts/setup.sh
-docker compose up -d --build
+# 依下方部署方式調整 .env，再啟動服務
+docker compose config --quiet
+docker compose up -d --build --wait
 ```
 
 API 設定在根目錄 `.env`，資料在 `data/container/{db,audio,inbox}`；憑證與 ACME 帳號保存在 `nginx-acme` named volume，WARP 註冊資料保存在 `warp-state` named volume，建置與 DB migration 自動執行。Compose 包含 `api`、`nginx` 與只供 YouTube 下載使用的 `warp` 三個服務。
 
+`SERVER_NAME` 預設留空，適合本機或 Tunnel 部署。若要由 Nginx 管理 HTTPS，請填入單一網域，例如 `music.example.com`，並依下方主機發布埠說明設定 HTTP 與 HTTPS。Nginx 會透過 ACME 申請和續期憑證。
+
 ### Cloudflare Tunnel 上傳、Tailscale 播放
 
-在根目錄 `.env` 將 `HTTP_BIND` 設成後端的 Tailscale IPv4，保留 `HTTP_PORT=14080`、`UPLOAD_PORT=14081`，並將 `SERVER_NAME` 留空。沿用原有的 `API_TOKEN`、`ADMIN_TOKEN` 和資料目錄。
+在後端透過 `tailscale ip -4` 取得主機位址，將下列範例的 `<TAILSCALE_IPV4>` 替換成該位址。只調整根目錄 `.env` 的這四個欄位，保留原有金鑰和資料目錄。
+
+```dotenv
+HTTP_BIND=<TAILSCALE_IPV4>
+HTTP_PORT=14080
+UPLOAD_PORT=14081
+SERVER_NAME=
+```
 
 在音樂主機安裝並執行 `cloudflared`。在 Cloudflare 將公開網域（例如 `music.example.com`）的 Published application 指向 `http://127.0.0.1:14081`。這個入口提供 `/admin`、頁面資源、檔案上傳，以及需要 ADMIN_TOKEN 的 YouTube 匯入與曲庫編輯／刪除 API（`/admin/api/`）。若網域已有指向舊主機的 DNS 記錄，等本機入口驗證通過再切換到 Tunnel。
 
-在 Bot 的 `.env` 將 `REMOTE_MUSIC_API_URL` 設為 `http://<後端的 Tailscale IPv4>:14080/`，`REMOTE_MUSIC_API_TOKEN` 使用後端的 `API_TOKEN`。確認 tailnet 規則允許 Bot 連 TCP `14080`。
+在 Bot 的 `.env` 將 `REMOTE_MUSIC_API_URL` 設為 `http://<TAILSCALE_IPV4>:14080/`，`REMOTE_MUSIC_API_TOKEN` 使用後端的 `API_TOKEN`。確認 tailnet 規則允許 Bot 連 TCP `14080`。
 
-啟動後，在後端主機驗證 `curl -fsS http://127.0.0.1:14081/admin/config`，並確認公開網域的 `GET /v1/songs` 回 `404`。在 Bot 主機驗證 `http://<後端的 Tailscale IPv4>:14080/health`，再試播歌曲。公開上傳的請求仍受 Cloudflare 方案的大小限制，可依方案調低 `MAX_AUDIO_BYTES`。
+啟動後，在後端主機驗證 `curl -fsS http://127.0.0.1:14081/admin/config`，並確認公開網域的 `GET /v1/songs` 回 `404`。在 Bot 主機驗證 `http://<TAILSCALE_IPV4>:14080/health`，再試播歌曲。公開上傳的請求仍受 Cloudflare 方案的大小限制，可依方案調低 `MAX_AUDIO_BYTES`。
 
+### 更新既有部署
 
-程式碼更新與重新建置啟動
+確認目前沒有上傳、匯入或播放，再備份資料庫與音檔。若更新涉及 Nginx 的單檔掛載，請重建 Nginx 容器以載入新設定。
+
 ```bash
 git pull --ff-only
-docker compose up -d --build
+docker compose config --quiet
+docker compose up -d --build --wait api warp
+docker compose up -d --no-deps --force-recreate nginx
+docker compose exec nginx nginx -t
+docker compose ps
 ```
+
+使用主機版 Nginx 時，請同步更新下方設定範例中的 `limit_conn_zone` 與 `limit_req_zone`，再載入新版 `nginx/locations.conf`。
 
 需要直接檢視或修正資料庫時，執行 `bash scripts/prisma-studio.sh`，在主機的 `http://127.0.0.1:5555` 開啟 Prisma Studio（只綁定本機，遠端請用 SSH tunnel）。直接修改資料不會經過 API 的去重與檔案檢查，刪除歌曲請改用管理頁。
 
-**修改主機發布埠**
+### 修改主機發布埠
 
-用根目錄 `.env` 的 `HTTP_BIND` 和 `HTTP_PORT` 調整完整 API 的入口。若要由容器直接提供 HTTPS，請在 `docker-compose.yml` 的 `services.nginx.ports` 加入 HTTPS 映射，例如 `'10.0.0.10:8443:443'`，再執行 `docker compose up -d`。此時使用 `https://music.example.com:8443/admin` 存取。
+下列 `192.0.2.10` 是文件範例，使用時請改為主機實際綁定的 IP。
+
+用根目錄 `.env` 的 `HTTP_BIND` 和 `HTTP_PORT` 調整完整 API 的入口。若要由容器直接提供 HTTPS，請在 `docker-compose.yml` 的 `services.nginx.ports` 加入 HTTPS 映射，例如 `'192.0.2.10:8443:443'`，再執行 `docker compose up -d`。此時使用 `https://music.example.com:8443/admin` 存取。
 
 ACME HTTP-01 的申請與續期仍要求**外部 80 埠**能抵達容器的 80。若主機 HTTP 改為 8080，可設定路由器 `外部 80 → 主機 8080 → 容器 80`；只有外部 8080 可連入無法完成此驗證。
 
@@ -64,7 +90,6 @@ API 使用 `api/.env`，資料在 `data/{db,audio,inbox}`，監聽 `127.0.0.1:30
 
 ### 本機 Nginx
 
-
 1. 選擇下方的 HTTP 或 HTTP／HTTPS 版本，完成該版本的 Nginx 套件安裝。
 2. 從**專案根目錄**執行以下指令，讓 Nginx 可以引用專案的共用規則：
 
@@ -73,7 +98,7 @@ API 使用 `api/.env`，資料在 `data/{db,audio,inbox}`，監聽 `127.0.0.1:30
    sudo ln -s "$PWD/nginx/locations.conf" /etc/nginx/snippets/music-locations.conf
    ```
 
-3. 將選定版本的 conf 存成 `/etc/nginx/conf.d/music.conf`，把 `music.example.com` 換成你的網域，`/home/deploy/music_server/data/audio` 換成實際音檔目錄。
+3. 將選定版本的 conf 存成 `/etc/nginx/conf.d/music.conf`，把 `music.example.com` 換成你的網域，`/srv/music_server/data/audio` 換成實際音檔目錄。
 4. 完成下方的憑證目錄（HTTPS）與音檔權限設定後，再檢查並套用 Nginx 設定。
 
 **網域 HTTP**
@@ -84,6 +109,9 @@ API 使用 `api/.env`，資料在 `data/{db,audio,inbox}`，監聽 `127.0.0.1:30
 # /etc/nginx/conf.d/music.conf
 limit_conn_zone $binary_remote_addr zone=per_client:1m;
 limit_req_zone $binary_remote_addr zone=api_rate:1m rate=10r/s;
+limit_conn_zone $binary_remote_addr zone=audio_connections:1m;
+limit_req_zone $binary_remote_addr zone=audio_rate:1m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=cover_rate:1m rate=10r/s;
 
 server {
     listen 80 default_server;
@@ -94,7 +122,7 @@ server {
     listen 80;
     server_name music.example.com;
 
-    set $audio_root "/home/deploy/music_server/data/audio";
+    set $audio_root "/srv/music_server/data/audio";
     set $api_backend "127.0.0.1:3000";
     include /etc/nginx/snippets/music-locations.conf;
 }
@@ -113,6 +141,9 @@ load_module /usr/lib/nginx/modules/ngx_http_acme_module.so;
 resolver 1.1.1.1 valid=10s ipv6=off;
 limit_conn_zone $binary_remote_addr zone=per_client:1m;
 limit_req_zone $binary_remote_addr zone=api_rate:1m rate=10r/s;
+limit_conn_zone $binary_remote_addr zone=audio_connections:1m;
+limit_req_zone $binary_remote_addr zone=audio_rate:1m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=cover_rate:1m rate=10r/s;
 
 acme_issuer letsencrypt {
     uri https://acme-v02.api.letsencrypt.org/directory;
@@ -143,7 +174,7 @@ server {
     ssl_certificate_cache max=2;
     ssl_protocols TLSv1.2 TLSv1.3;
 
-    set $audio_root "/home/deploy/music_server/data/audio";
+    set $audio_root "/srv/music_server/data/audio";
     set $api_backend "127.0.0.1:3000";
     include /etc/nginx/snippets/music-locations.conf;
 }
@@ -155,16 +186,17 @@ server {
 sudo install -d -o nginx -m 700 /var/lib/nginx/music-acme
 ```
 
-Nginx worker 必須能讀取 `data/audio` 並穿越其父目錄：
+以下假設專案位於 `/srv/music_server`，Nginx worker 使用 `www-data`。請依實際路徑與 worker 帳號調整，讓它能讀取 `data/audio` 並穿越父目錄。
+
 ```bash
 sudo apt install acl
-sudo setfacl -m u:www-data:--x /home/deploy /home/deploy/music_server /home/deploy/music_server/data
+sudo setfacl -m u:www-data:--x /srv/music_server /srv/music_server/data
 # 現有音檔可讀、音檔目錄可穿越
-sudo setfacl -R -m u:www-data:rX /home/deploy/music_server/data/audio
+sudo setfacl -R -m u:www-data:rX /srv/music_server/data/audio
 # 後續建立的音檔繼承讀取權限
-sudo setfacl -m d:u:www-data:rx /home/deploy/music_server/data/audio
+sudo setfacl -m d:u:www-data:rx /srv/music_server/data/audio
 # 用實際音檔驗證；退出碼 0 表示可讀取
-sudo -u www-data test -r /home/deploy/music_server/data/audio/example.mp3
+sudo -u www-data test -r /srv/music_server/data/audio/example.mp3
 ```
 
 網站設定、共用規則與權限都完成後，檢查並套用：
@@ -201,9 +233,11 @@ API_UPSTREAM=host.docker.internal:3000 MUSIC_DATA_ROOT=./data \
 
 在管理頁切到「YouTube 匯入」，貼上單首歌曲的網址。支援 `youtube.com/watch`、`youtu.be`、`m.youtube.com`、`music.youtube.com/watch`、Shorts、live 與 embed 連結；網址中的 `list`、`si`、`t` 等參數會被忽略，只匯入目前那首。播放清單、專輯與頻道網址不支援。
 
-伺服器在背景用 yt-dlp 下載音軌（m4a 或 webm，不轉檔）並**存檔到曲庫**，不是即時串流。m4a 會把影片縮圖嵌入成封面，因此存檔與 SHA-256 都包含封面，資料庫記錄的是嵌入後的雜湊與大小；webm 無法內嵌封面，維持原樣。管理頁每 1.5 秒查詢一次工作狀態。去重分兩層：同一支影片 ID 已在曲庫且音檔完整時，不會再下載；不同影片若下載到相同音檔，以 SHA-256 判定為重複。直播、首播與尚未結束的影片會被拒絕。下載與音檔上傳共用同一個處理 slot、容量與大小限制；工作結果只保留在程序記憶體，API 重啟後需重新提交。
+伺服器在背景用 yt-dlp 下載音軌（m4a 或 webm，不轉檔），**存檔到曲庫**後再供播放。m4a 會把影片縮圖嵌入成封面，因此存檔與 SHA-256 都包含封面，資料庫記錄的是嵌入後的雜湊與大小；webm 無法內嵌封面，維持原樣。管理頁每 1.5 秒查詢一次工作狀態。去重分兩層：同一支影片 ID 已在曲庫且音檔完整時，不會再下載；不同影片若下載到相同音檔，以 SHA-256 判定為重複。直播、首播與尚未結束的影片會被拒絕。下載與音檔上傳共用容量與大小限制，同時只處理一筆工作。匯入狀態保留在程序記憶體，API 重啟後可重新提交同一網址。
 
-Docker 映像已包含 Python、yt-dlp、EJS、ffmpeg 與 mutagen；直接執行 Node.js 的環境需要在 python3 安裝相容的 yt-dlp、yt-dlp-ejs、mutagen，並安裝 ffmpeg。yt-dlp 用 node 解 YouTube 的 JS 簽章，約需 200 MB 記憶體，因此 API 容器上限為 640 MiB，且不讓子程序繼承 API 的 `NODE_OPTIONS` heap 上限。
+Docker 映像已包含 Python、yt-dlp、EJS、FFmpeg 與 Mutagen。本機執行時，請為 Python 3 安裝相容的 yt-dlp、yt-dlp-ejs 和 mutagen，另安裝 FFmpeg。
+
+Compose 將 API 容器的記憶體上限設為 768 MiB，包含封面快取與下載子程序。WARP 容器上限為 256 MiB。下載子程序只繼承必要的執行環境、語系、代理與憑證路徑設定，不繼承 API 和管理金鑰或 API 的 `NODE_OPTIONS`。
 
 **WARP 出口**：伺服器位於雲端機房時，YouTube 會把機房 IP 判定為機器人並要求登入。Compose 內的 `warp` 服務以 Cloudflare 官方 `cloudflare-warp` 套件（`warp/Dockerfile`）在 proxy 模式執行，只有 yt-dlp 經由 `socks5h://warp:1080` 連線，API、串流與網頁不受影響。WARP 不需 NET_ADMIN、不對主機開放埠，健康檢查確認 `warp=on`。WARP 的出口 IP 也可能被 YouTube 判定為機器人；此時 API 會透過 `warp:1081`（`YOUTUBE_EGRESS_CONTROL`）要求 WARP 重新連線換一個出口 IP，再自動重試一次，約多花 1–2 秒，使用者不需操作。同一時間只會有一次換 IP，且 30 秒內不重複更換。若主機 IP 不會被要求登入、想直接連線，在根目錄 `.env` 設定 `YOUTUBE_PROXY=` 與 `YOUTUBE_EGRESS_CONTROL=`（皆為空值）。YouTube 未來可能封鎖 WARP 出口；把 WARP 當伺服器出口在 Cloudflare 條款上屬灰色地帶。
 
@@ -211,7 +245,9 @@ Docker 映像已包含 Python、yt-dlp、EJS、ffmpeg 與 mutagen；直接執行
 
 ### 封面
 
-封面不另外存檔，`GET /v1/songs/:id/cover` 每次從音檔標籤讀出內嵌圖片（優先使用 front cover），使用 API_TOKEN。上傳或 CLI 匯入的音檔若已內嵌封面就能直接使用；新的 YouTube 匯入（m4a）會自動內嵌影片縮圖。此功能上線前匯入的 YouTube 歌曲沒有封面，因影片 ID 去重不會重新下載。
+`GET /v1/songs/:id/cover` 使用 API_TOKEN。首次讀取會解析音檔內嵌圖片，優先使用 front cover。每個 API 程序在記憶體中最多保留 256 筆結果及 48 MiB 圖片，包含無封面的結果。每次請求仍會驗證啟用狀態、路徑與檔案大小，檔案變動後重新解析。支援 `If-None-Match`，可避免重複傳送圖片。
+
+上傳或 CLI 匯入的音檔若已內嵌封面就能直接使用；新的 YouTube 匯入（m4a）會自動內嵌影片縮圖。此功能上線前匯入的 YouTube 歌曲沒有封面，因影片 ID 去重不會重新下載。
 
 ### 編輯與刪除
 
@@ -237,7 +273,7 @@ docker compose exec api node dist/cli.js enable <song-id>
 
 匯入只掃 inbox 第一層，支援 mp3、flac、wav、ogg、opus、m4a、webm。流程為檔案／容量檢查 → 串流複製及 SHA-256 → metadata 辨識 → 私有檔案改名 → Prisma 建檔。原始檔保留，同雜湊不重複匯入；失敗清理暫存並且不產生可見曲目。
 
-上傳也以串流寫入暫存，不將整首音檔放進 RAM。每個 API 程序同時只允許一筆上傳／匯入；磁碟應預留最多兩倍單檔大小及 MIN_FREE_BYTES。格式與 metadata 檢查不包含整首解碼驗證。
+上傳以串流寫入暫存。上傳和 YouTube 下載完成後，在相同檔案系統內直接移動暫存檔，逐段驗證大小和 SHA-256，跨檔案系統時才複製。每個 API 程序同時只允許一筆上傳／匯入；磁碟應預留最多兩倍單檔大小及 MIN_FREE_BYTES。格式與 metadata 檢查不包含整首解碼驗證。
 
 停用拒絕新播放請求，保留音檔且不打斷既有串流。管理頁可永久刪除歌曲與音檔。匯入使用 `.import-lock`；異常退出時，確認沒有匯入工作後再清理殘留鎖及 `.part`。
 
@@ -247,7 +283,7 @@ docker compose exec api node dist/cli.js enable <song-id>
 
 | API | 用途 |
 | --- | --- |
-| GET /health | DB 與歌曲表可用時 200，否則 503 |
+| GET /health | DB、歌曲表及清單表可用時 200，否則 503 |
 | POST /v1/songs | multipart 音檔上傳，使用 ADMIN_TOKEN |
 | GET /v1/songs?query=&cursor=&limit=25 | 標題／演出者部分搜尋；items 與 nextCursor，limit 為 1–25 |
 | GET /v1/songs/:id | 標題、演出者、專輯、曲風、年份、曲序、時長、MIME、大小、SHA-256、更新時間 |
@@ -272,12 +308,28 @@ curl -H "Authorization: Bearer <ADMIN_TOKEN>" \
 
 Nginx 支援單一 Range，`/protected-audio/` 為 internal。SQLite 使用 WAL、單一連線與有界快取；一般索引不保證加速任意中文子字串搜尋。
 
+### 串流與連線診斷
+
+完整 API 入口依來源 IP 分開計算音訊、封面與一般 API 的請求速率。音訊每秒 30 次，允許額外突發 45 次，最多同時 16 條音訊連線。封面與一般 API 各每秒 10 次。封面可由 Nginx 暫存在每條連線最多約 1 MiB 的記憶體緩衝區，不寫入代理暫存檔。音訊沿用 `sendfile` 和單段 Range。
+
+```bash
+docker compose logs --timestamps --since 1h nginx
+docker compose logs --timestamps --since 1h api
+docker compose ps
+docker compose stats --no-stream
+```
+
+- API 的 `responseTime` 單位是毫秒。音訊路由回應 200 只代表授權與檔案檢查成功。成功的健康檢查省略記錄，失敗仍記 503。YouTube 背景工作另記錄結果及 `durationMs`。
+- Compose 的 Nginx 存取記錄包含 `operation`、最終 HTTP 狀態、傳輸位元組數 `bytes`、預期長度 `length`、總秒數 `seconds` 及上游秒數 `upstreamSeconds`。請求分類省略 IP、曲目 ID、網址和查詢字串。
+- 206 代表分段傳輸，416 代表範圍超出檔案，429 代表限流。若 `complete` 為空或出現 499，請對照切歌與跳轉時間。播放器也可能主動中止舊連線。HEAD 與 304 原本就不傳送檔案內容。
+- 修改 `nginx.conf` 或 `locations.conf` 後，若單檔掛載仍指向舊檔，請在沒有播放時執行 `docker compose up -d --no-deps --force-recreate nginx`，再用 `docker compose exec nginx nginx -t` 驗證。
+
 ## Discord Bot 整合與個人播放清單
 
-`Cirno_Discord_Bot` 可使用本服務作為遠端曲庫，並將遠端與 Bot 主機的本地歌曲放進同一播放佇列或個人播放清單。在 **Bot 的** `.env` 設定：
+支援本服務 API 的 Discord Bot 可將遠端曲庫與本機歌曲加入同一播放佇列或個人播放清單。以下為跨主機 Tailscale 部署的 **Bot 端** `.env` 範例，請填入後端位址和播放金鑰。
 
 ```dotenv
-REMOTE_MUSIC_API_URL=https://music.example.com/
+REMOTE_MUSIC_API_URL=http://<TAILSCALE_IPV4>:14080/
 REMOTE_MUSIC_API_TOKEN=your_music_server_api_token
 REMOTE_MUSIC_MODE=stream
 REMOTE_MUSIC_BUFFER_SECONDS=3
@@ -306,7 +358,7 @@ Bot 端的常用操作：
 
 清單 API 與歌曲 API 共用 Server 的 `API_TOKEN`，不需另外啟用或產生清單金鑰。Bot 只需設定 `REMOTE_MUSIC_API_URL` 和 `REMOTE_MUSIC_API_TOKEN`；所有清單管理透過同一個 Server API，清單一律由 Server SQLite 儲存。
 
-每個清單 API 請求使用 `Authorization: Bearer <API_TOKEN>` 與 `X-Discord-User-Id`。Bot 必須從 Discord interaction 的 `user.id` 取得身分，不可接受使用者自行輸入他人的 ID。Server 驗證 API 金鑰後，以該使用者 ID 限定所有查詢及修改。此金鑰授權受信任的 Bot 讀取歌曲及管理使用者清單，請保存在服務端，不要交給 Discord 使用者或放入瀏覽器；跨主機連線請使用 HTTPS。上傳仍需獨立的 `ADMIN_TOKEN`。
+每個清單 API 請求使用 `Authorization: Bearer <API_TOKEN>` 與 `X-Discord-User-Id`。Bot 必須從 Discord interaction 的 `user.id` 取得身分，不可接受使用者自行輸入他人的 ID。Server 驗證 API 金鑰後，以該使用者 ID 限定所有查詢及修改。此金鑰授權受信任的 Bot 讀取歌曲及管理使用者清單，請保存在服務端，不要交給 Discord 使用者或放入瀏覽器；跨主機請使用受信任的 Tailscale 連線或 HTTPS。上傳仍需獨立的 `ADMIN_TOKEN`。
 
 舊的 `PLAYLIST_API_URL`、`PLAYLIST_API_TOKEN` 和 `PLAYLIST_BOT_TOKEN` 已停用，可從環境設定移除。既有 `API_TOKEN` 與資料庫沿用，升級不需更換金鑰或搬移清單。
 
@@ -318,7 +370,7 @@ Bot 端的常用操作：
 - 更換本服務的對外 API 網址後，需在 Bot 重新加入受影響的遠端收藏；還原本服務資料時請保留曲目 ID。
 - `stream` 模式邊接收邊播放；指定秒數跳轉需重新讀取並解碼到目標位置，受 Bot 載入逾時限制。慢速網路可選 `download`，先下載並驗證大小及 SHA-256 後播放。
 
-整合檢查請先完成本文件的 `test:smoke`，確認 Nginx 的授權、HEAD、Range 與音檔串流正常，再於 Discord 使用遠端選歌與清單播放。只有 `/health` 成功不代表音檔串流已就緒。
+整合檢查請先完成[測試說明](api/test/README.md)中的 `test:smoke`，確認 Nginx 的授權、HEAD、Range 與音檔串流正常，再於 Discord 使用遠端選歌與清單播放。只有 `/health` 成功不代表音檔串流已就緒。
 
 ## 播放清單 API 與升級
 
@@ -337,7 +389,7 @@ Bot 端的常用操作：
 
 `Playlist` 包含 `id`、`ownerId`、`name`、`revision`、依序排列的 `entries`。`Track` 包含 `source: local|remote`、`id`、`title`、選用 `artist`；遠端曲目另須 `library`（原 API 網址）。`entries` 比 `Track` 多出獨立的 UUID `entryId`，因此重複收藏同一歌曲仍可分別排序及移除。標題／演出者最多 500 字，清單名稱正規化後為 1–60 字；同一使用者不可使用重複名稱。新增清單／加入歌曲請求上限 512 KiB，不接受音檔、磁碟路徑或金鑰作為收藏資料。
 
-修改前請先讀取清單，提交回傳的 `revision`。版本過期時整個 transaction 會回滾，請重新讀取後由使用者確認操作，勿自動覆蓋。
+移動或移除歌曲時，伺服器會在同一筆交易中批次更新位置有變動的項目。修改前請先讀取清單，提交回傳的 `revision`。版本過期時整個 transaction 會回滾，請重新讀取後由使用者確認操作，勿自動覆蓋。
 
 `revision` 上限為 2147483647。到達上限後，重新命名與項目新增／移除／排序會回 409，避免版本溢位；清單仍可讀取及以目前版本整份刪除，需要繼續編輯時請建立新清單。
 
@@ -380,7 +432,7 @@ Docker 部署修改根目錄 `.env`；Linux 本機 API 修改 `api/.env`。`scri
 | `YOUTUBE_EGRESS_CONTROL` | `warp:1081` | 被 YouTube 判定為機器人時，要求 WARP 換出口 IP 並重試一次；設成空值則停用 |
 | `API_UPSTREAM` | `api:3000` | Nginx 轉發的 API 位址；完整 Docker 部署保留預設，本機 API 搭配 Docker Nginx 使用 `host.docker.internal:3000` |
 
-Docker 容器內的 Nginx 會監聽容器介面。直接在主機執行 Nginx 時，請修改 conf 裡的 `listen`，例如 `listen 10.0.0.86:80;`。
+Docker 容器內的 Nginx 會監聽容器介面。直接在主機執行 Nginx 時，請修改 conf 裡的 `listen`，例如 `listen 192.0.2.10:80;`。
 
 **`api/.env`：Linux 本機 API 設定**
 
@@ -397,8 +449,3 @@ Docker 容器內的 Nginx 會監聽容器介面。直接在主機執行 Nginx �
 修改根目錄 `.env` 後，在根目錄執行 `docker compose up -d` 套用設定；只執行 `restart` 不會更新容器環境變數。本機 API 修改設定後，停止並重新執行 `npm run dev`。本機 Nginx 直接修改 `/etc/nginx/conf.d/music.conf`，檢查設定後重新載入；不讀取 `.env`。
 
 Docker 與本機預設使用不同資料目錄，避免同時寫入同一個 SQLite。`.env` 包含金鑰，請勿提交到 Git。
-
-
-## 程式架構
-
-前後端模組邊界、transaction、資源所有權與驗證方式見 [架構說明](docs/architecture.md)。

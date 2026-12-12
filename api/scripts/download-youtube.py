@@ -49,7 +49,13 @@ with YoutubeDL(options) as downloader:
         raise SystemExit(2)
     if (info.get("filesize") or 0) > limit:
         raise SystemExit(3)
-    if info.get("ext") not in ("m4a", "webm") or not os.path.isfile(downloader.prepare_filename(info)):
+    if info.get("ext") not in ("m4a", "webm"):
         raise SystemExit(2)
+    path = downloader.prepare_filename(info)
+    if not os.path.isfile(path):
+        raise SystemExit(2)
+    # The source filesize can exclude the thumbnail added during post-processing.
+    if os.path.getsize(path) > limit:
+        raise SystemExit(3)
     print(json.dumps({"ext": info["ext"], "title": info.get("track") or info.get("title"),
                       "artist": info.get("artist") or info.get("uploader")}))

@@ -11,11 +11,11 @@ const coverTypes = [
 
 /**
  * Front cover (or the first picture) embedded in the audio tags. The MIME type comes from the image
- * bytes, not the tag. Missing, unsupported, oversized or unreadable artwork returns null.
+ * bytes. Missing, unsupported or oversized artwork returns null. Read errors must remain retryable.
  */
 export async function embeddedCover(path: string) {
-  const metadata = await parseFile(path, { duration: false, skipCovers: false }).catch(() => null);
-  const pictures = metadata?.common.picture ?? [];
+  const metadata = await parseFile(path, { duration: false, skipCovers: false });
+  const pictures = metadata.common.picture ?? [];
   const data = (pictures.find(picture => /front/i.test(picture.type ?? '')) ?? pictures[0])?.data;
   if (!data?.length || data.length > maxCoverBytes) return null;
   const type = coverTypes.find(candidate => candidate.matches(data));

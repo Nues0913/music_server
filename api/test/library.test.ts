@@ -286,6 +286,20 @@ test('cover endpoint serves artwork embedded in the stored audio with revalidati
   await writeFile(join(options.inbox, 'plain.wav'), plain);
   const withoutCover = await importFile(options, join(options.inbox, 'plain.wav'));
   assert.equal((await app.inject({ url: `/v1/songs/${withoutCover.id}/cover`, headers })).statusCode, 404);
+  const conditional = (songId: string, tag: string) => app.inject({ url: `/v1/songs/${songId}/cover`,
+    headers: { ...headers, 'if-none-match': tag } });
+  assert.equal((await conditional(withoutCover.id, '*')).statusCode, 404);
+  assert.equal((await conditional(id, `"old", W/"${song.sha256}"`)).statusCode, 304);
+  const stored = join(options.audioRoot, song.fileKey);
+  // Even same-size replacement must invalidate a cached picture.
+  const replacement = Buffer.from(jpeg); replacement[3] ^= 1;
+  await writeFile(stored, wavWithCover(replacement, 3301));
+  assert.deepEqual((await app.inject({ url: `/v1/songs/${id}/cover`, headers })).rawPayload, replacement);
+  await writeFile(stored, 'truncated');
+  assert.equal((await conditional(id, '*')).statusCode, 404);
+  assert.equal((await app.inject({ url: `/v1/songs/${id}/audio`, headers })).statusCode, 404);
+  await writeFile(stored, wavWithCover(jpeg, 3301));
+  assert.equal((await conditional(id, '*')).statusCode, 304);
   await db.song.update({ where: { id }, data: { status: 'disabled' } });
   assert.equal((await app.inject({ url: `/v1/songs/${id}/cover`, headers })).statusCode, 404);
 });
